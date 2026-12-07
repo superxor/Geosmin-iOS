@@ -316,7 +316,7 @@
         <div>
           <h2>Optional external USB-C DAC support</h2>
           <p class="muted">Whenever you plug in a USB-C dongle or desktop DAC, Geosmin picks it up automatically, negotiates the file's native sample rate with iOS, and streams 32-bit integer PCM straight to RemoteIO up to <strong>32-bit / 768 kHz</strong> when the DAC opens that rate. Unplug it and playback continues normally on the phone.</p>
-          <p class="muted">Tap <strong>Capabilities</strong> in the player bar to probe what your attached DAC actually opens across PCM (96, 192, 384, and 32-bit 768 kHz) and DSD carrier rates (DSD64 through DSD512). Files whose required rate the DAC cannot open are refused with a clear popup.</p>
+          <p class="muted">Tap <strong>Capabilities</strong> in the player bar to probe what your attached DAC actually opens across PCM (96, 192, 384, and 32-bit 768 kHz) and DSD carrier rates (up to DSD256). Files whose required rate the DAC cannot open are refused with a clear popup. DSD512 over DoP requires 1.4112 MHz PCM, which exceeds Core Audio's 768 kHz ceiling on both macOS and iOS.</p>
           <table>
             <thead>
               <tr><th>Format</th><th>Speaker / headphones</th><th>Optional USB-C DAC</th></tr>
@@ -324,7 +324,7 @@
             <tbody>
               <tr><td>FLAC, ALAC, WAV, AIFF, CAF, MP3</td><td>48 kHz PCM</td><td>32-bit integer PCM at native rate up to 768 kHz</td></tr>
               <tr><td>WavPack DXD (<code>.wv</code> / <code>.wvc</code>)</td><td>48 kHz PCM</td><td>Native PCM up to 32-bit / 768 kHz</td></tr>
-              <tr><td>DSD (<code>.dsf</code>, <code>.dff</code>)</td><td>Decoded to 48 kHz PCM</td><td>Carrier-verified up to DSD512</td></tr>
+              <tr><td>DSD (<code>.dsf</code>, <code>.dff</code>)</td><td>Decoded to 48 kHz PCM</td><td>Carrier-verified up to DSD256 (705.6 kHz)</td></tr>
               <tr><td>Stereo SACD ISO (<code>.iso</code>)</td><td>Decoded to 48 kHz PCM</td><td>Raw DSD &amp; DST stereo area</td></tr>
               <tr><td>CUE sheets (<code>.cue</code>)</td><td>Gapless tracks &amp; splits</td><td>Gapless tracks &amp; splits</td></tr>
             </tbody>
