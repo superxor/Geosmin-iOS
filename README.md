@@ -2,7 +2,7 @@
 
 <div>
 <h3>Geosmin for iOS</h3>
-<p>A standalone offline iOS music player and companion to <a href="https://github.com/superxor/Geosmin">Geosmin for macOS</a>. Play your library straight through the iPhone speaker, headphones, or Bluetooth — including DSD, DXD, stereo SACD ISO, and high-res PCM — with optional external USB-C DAC support when you plug one in.</p>
+<p>A standalone offline audiophile music player for iPhone, and a companion to <a href="https://github.com/superxor/Geosmin">Geosmin for macOS</a>. Play your library straight through the iPhone speaker, headphones, or Bluetooth — including DSD, DXD, stereo SACD ISO, and high-res PCM — with optional external USB-C DAC support when you plug one in.</p>
 <p>Named after <a href="https://en.wikipedia.org/wiki/Geosmin">geosmin</a>, the compound behind the smell of rain on soil.</p>
 </div>
 
