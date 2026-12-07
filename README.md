@@ -33,9 +33,11 @@ Geosmin works on its own with no extra hardware required. Import your music into
 
 When you want to step up to an external USB-C dongle or desktop DAC, just plug it in. Geosmin detects the DAC automatically, negotiates the file's native sample rate with iOS, and streams 32-bit integer PCM straight to RemoteIO up to **32-bit / 768 kHz PCM** when the DAC opens that rate. Unplug the DAC and it goes straight back to normal phone playback.
 
-- **DAC Capabilities view**: Probes the attached DAC across PCM (96, 192, 384, and 32-bit 768 kHz) and DSD carrier rates (DSD64 through DSD512) and marks only the rates the hardware actually opens.
+- **DAC Capabilities view**: Probes the attached DAC across PCM (96, 192, 384, and 32-bit 768 kHz) and DSD carrier rates (up to DSD256) and marks only the rates the hardware actually opens.
 - **Hardware rate gating**: Refuses files whose required rate the connected DAC cannot open (such as DSD256 on a 384 kHz dongle) and shows a clear message naming the unsupported format.
 - **Tested hardware**: Kiwi Ears Allegro Mini (portable USB-C dongle) and Topping DX5 II (desktop USB DAC).
+
+Why DSD256 is the ceiling for DoP: DoP packs 16 DSD bits per 24-bit PCM sample, so DSD256 (11.2896 MHz) runs inside a 705.6 kHz PCM stream. DSD512 (22.5792 MHz) would require 1.4112 MHz PCM, which exceeds Core Audio's 768 kHz limit on both macOS and iOS.
 
 ## Features
 
@@ -55,7 +57,7 @@ When you want to step up to an external USB-C dongle or desktop DAC, just plug i
 | --- | --- | --- | --- |
 | FLAC | `.flac` | 48 kHz PCM | 32-bit integer PCM at native rate up to 768 kHz |
 | WavPack / DXD | `.wv` `.wvc` | 48 kHz PCM | Native PCM up to 32-bit / 768 kHz |
-| DSD | `.dsf` `.dff` | Decoded to 48 kHz PCM | Carrier-verified up to DSD512 |
+| DSD | `.dsf` `.dff` | Decoded to 48 kHz PCM | Carrier-verified up to DSD256 (705.6 kHz) |
 | SACD ISO | `.iso` | Stereo area decoded to 48 kHz PCM | Stereo area (raw DSD and DST) |
 | ALAC / AAC | `.m4a` `.alac` `.aac` | 48 kHz PCM | Native rate PCM |
 | WAV / AIFF / CAF | `.wav` `.aif` `.aiff` `.caf` | 48 kHz PCM | Native rate PCM |
