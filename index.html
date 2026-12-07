@@ -176,13 +176,13 @@
 
     .gallery {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 24px;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 28px 24px;
       margin-top: 24px;
     }
 
     .gallery .phone {
-      max-width: 260px;
+      max-width: 280px;
     }
 
     table {
@@ -341,11 +341,15 @@
 
     <section id="screenshots">
       <h2>Screenshots</h2>
-      <p class="muted">Dark UI built for everyday listening on the iPhone, with optional USB-C DAC playback and rate probing when connected.</p>
+      <p class="muted">Dark UI built for everyday listening on the iPhone, with the library sidebar and optional USB-C DAC playback and rate probing when connected.</p>
       <div class="gallery">
         <figure>
           <img class="phone" src="images/speaker.png" alt="Geosmin for iOS playing natively through the iPhone speaker">
           <figcaption>Standalone library view on the iPhone speaker (48 kHz).</figcaption>
+        </figure>
+        <figure>
+          <img class="phone" src="images/menu.png" alt="Geosmin for iOS sidebar with Discover, Tracks, Internet Radio, Playlists, Artists, Albums, and Hide duplicate songs">
+          <figcaption>Sidebar: Discover, Tracks, Internet Radio, Playlists, Artists, Albums, and the rest of the library.</figcaption>
         </figure>
         <figure>
           <img class="phone" src="images/dac-playback.png" alt="Geosmin for iOS playing 24-bit 192 kHz FLAC through an optional USB-C DAC">
