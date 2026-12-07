@@ -67,3 +67,7 @@ Why DSD256 is the ceiling for DoP: DoP packs 16 DSD bits per 24-bit PCM sample, 
 ## Companion app
 
 Looking for macOS with Core Audio exclusive hog mode and native DoP? See [Geosmin for macOS](https://github.com/superxor/Geosmin).
+
+## Free & open source
+
+Geosmin for iOS is free and 100% open source. There is no analytics collection, no telemetry, and no ads. Your music library stays on your iPhone.
