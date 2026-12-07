@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Geosmin for iOS</title>
+  <meta name="description" content="Offline iOS music player with external USB-C DAC support, DSD, DXD, stereo SACD ISO, 32-bit PCM, gapless playback, playlists, and internet radio.">
+  <link rel="icon" href="icon.png">
+  <meta name="theme-color" content="#161618">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #161618;
+      --panel: #202023;
+      --line: rgba(255, 255, 255, 0.09);
+      --text: #f2f2f5;
+      --muted: #a1a1a8;
+      --blue: #2f8cff;
+      --blue-hover: #1a78eb;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    }
+
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    header {
+      border-bottom: 1px solid var(--line);
+      padding: 16px 0;
+    }
+
+    .bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 16px;
+    }
+
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+    }
+
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 14px;
+    }
+
+    nav a { color: var(--muted); }
+    nav a:hover { color: var(--text); text-decoration: none; }
+
+    .intro {
+      padding: 48px 0 36px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 36px;
+      align-items: center;
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: 40px;
+      line-height: 1.1;
+      letter-spacing: -0.025em;
+      font-weight: 650;
+    }
+
+    .summary {
+      max-width: 52ch;
+      margin: 0 0 22px;
+      color: var(--muted);
+      font-size: 18px;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .btn {
+      display: inline-block;
+      padding: 9px 16px;
+      border-radius: 8px;
+      background: var(--blue);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 560;
+    }
+
+    .btn:hover { background: var(--blue-hover); text-decoration: none; }
+
+    .btn.secondary {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--line);
+    }
+
+    .btn.secondary:hover { background: #29292d; }
+
+    figure {
+      margin: 0;
+    }
+
+    .phone {
+      display: block;
+      width: 100%;
+      max-width: 300px;
+      height: auto;
+      margin: 0 auto;
+      border-radius: 26px;
+      border: 1px solid var(--line);
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+    }
+
+    figcaption {
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+
+    section {
+      padding: 48px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 24px;
+      letter-spacing: -0.02em;
+      font-weight: 620;
+    }
+
+    p { margin: 0 0 14px; }
+    .muted { color: var(--muted); }
+
+    .split {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 36px;
+      align-items: center;
+    }
+
+    .split.reverse {
+      grid-template-columns: 0.85fr 1.15fr;
+    }
+
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+      margin-top: 24px;
+    }
+
+    .gallery .phone {
+      max-width: 260px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 16px;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 8px 10px 8px 0;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+
+    th {
+      color: var(--muted);
+      font-weight: 560;
+    }
+
+    ul.features {
+      margin: 12px 0 0;
+      padding-left: 18px;
+      color: var(--muted);
+    }
+
+    ul.features li {
+      margin-bottom: 8px;
+    }
+
+    ul.features strong {
+      color: var(--text);
+      font-weight: 560;
+    }
+
+    .note {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 20px 22px;
+    }
+
+    .note h2 {
+      font-size: 19px;
+      margin-bottom: 8px;
+    }
+
+    .note p:last-child { margin-bottom: 0; }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9em;
+      color: var(--text);
+    }
+
+    footer {
+      padding: 28px 0 48px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    footer p { margin: 0; }
+
+    @media (max-width: 760px) {
+      h1 { font-size: 32px; }
+      .intro, .split, .split.reverse { grid-template-columns: 1fr; }
+      .gallery { grid-template-columns: 1fr; }
+      .intro { padding-top: 32px; }
+      section { padding: 36px 0; }
+      nav { gap: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="./">
+        <img src="icon.png" alt="">
+        Geosmin for iOS
+      </a>
+      <nav>
+        <a href="#dac">USB-C DAC</a>
+        <a href="#library">Library</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="https://github.com/superxor/Geosmin-iOS">GitHub</a>
+        <a href="https://superxor.github.io/Geosmin/">macOS</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="intro">
+      <div>
+        <h1>Geosmin for iOS</h1>
+        <p class="summary">An offline iPhone music player and companion to <a href="https://superxor.github.io/Geosmin/">Geosmin for macOS</a>. Drives external USB-C DACs up to 32-bit / 768 kHz PCM and plays DSD, DXD, and stereo SACD ISO files on your DAC or right on the iPhone speaker.</p>
+        <div class="actions">
+          <a class="btn" href="https://github.com/superxor/Geosmin-iOS">View on GitHub</a>
+          <a class="btn secondary" href="https://superxor.github.io/Geosmin/">Geosmin for macOS</a>
+        </div>
+        <p class="muted" style="font-size: 14px;">Requires iOS 18 or later. Source code will be published after development settles down.</p>
+      </div>
+      <figure>
+        <img class="phone" src="images/dac-playback.png" alt="Geosmin for iOS playing a 24-bit 192 kHz FLAC through a Kiwi Ears Allegro Mini USB-C DAC">
+        <figcaption>24-bit / 192 kHz FLAC playing through a Kiwi Ears Allegro Mini USB-C DAC.</figcaption>
+      </figure>
+    </div>
+
+    <section id="dac">
+      <div class="split">
+        <div>
+          <h2>External USB-C DAC &amp; high-resolution playback</h2>
+          <p class="muted">Attach a USB-C dongle or desktop DAC and Geosmin negotiates the file's sample rate with iOS, streaming 32-bit integer PCM straight to RemoteIO up to <strong>32-bit / 768 kHz</strong> when the DAC opens that rate.</p>
+          <p class="muted">Tap <strong>Capabilities</strong> in the player bar to probe what your attached DAC actually opens across PCM (96, 192, 384, and 32-bit 768 kHz) and DSD carrier rates (DSD64 through DSD512). Files whose required rate your DAC cannot open are refused with a clear popup.</p>
+          <table>
+            <thead>
+              <tr><th>Format</th><th>USB-C DAC</th><th>iPhone speaker</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>FLAC, ALAC, WAV, AIFF, CAF, MP3</td><td>32-bit integer PCM at native sample rate up to 768 kHz</td><td>48 kHz PCM</td></tr>
+              <tr><td>WavPack DXD (<code>.wv</code> / <code>.wvc</code>)</td><td>Native PCM up to 32-bit / 768 kHz</td><td>48 kHz PCM</td></tr>
+              <tr><td>DSD (<code>.dsf</code>, <code>.dff</code>)</td><td>Carrier-verified up to DSD512</td><td>Demodulated to 48 kHz PCM</td></tr>
+              <tr><td>Stereo SACD ISO (<code>.iso</code>)</td><td>Raw DSD &amp; DST stereo area</td><td>Demodulated to 48 kHz PCM</td></tr>
+              <tr><td>CUE sheets (<code>.cue</code>)</td><td>Gapless tracks &amp; splits</td><td>Gapless tracks &amp; splits</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <figure>
+          <img class="phone" src="images/dac-capabilities.png" alt="Geosmin DAC Capabilities screen showing verified rates on a Kiwi Ears Allegro Mini">
+          <figcaption>Live rate probing on a Kiwi Ears Allegro Mini (96 / 192 / 384 kHz PCM and DSD64 / DSD128 verified).</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="library">
+      <div class="split reverse">
+        <figure>
+          <img class="phone" src="images/speaker.png" alt="Geosmin for iOS Discover library showing MP3, FLAC, DSD, and SACD tracks playing via the iPhone speaker">
+          <figcaption>Offline Discover view on the iPhone speaker (48 kHz) with cached album art and format badges.</figcaption>
+        </figure>
+        <div>
+          <h2>Library, gapless, playlists &amp; radio</h2>
+          <p class="muted">Import audio directly from the iOS Files app into <code>On My iPhone → Geosmin → Library</code>. Metadata and cover art are cached locally so the app opens straight into your music.</p>
+          <ul class="features">
+            <li><strong>Gapless playback:</strong> Sample-accurate transitions on both the iPhone speaker and USB-C DACs, keeping continuous resampler state across same-rate tracks and contiguous CUE sheets.</li>
+            <li><strong>Full sidebar browsing:</strong> Discover, Tracks, Artists, Albums, Album Artists, Composers, Genres, Decades, and Years, with search on every view.</li>
+            <li><strong>Playlists &amp; smart playlists:</strong> Manual playlists alongside rule-based smart playlists filtering by title, artist, album, album artist, composer, genre, format, or year.</li>
+            <li><strong>Internet radio:</strong> Built-in streaming radio pre-populated with popular stations from Radio Browser, plus adding custom stream URLs.</li>
+            <li><strong>Duplicate hiding &amp; track details:</strong> Option to hide duplicate songs while keeping the highest-quality copy, plus a full details sheet (tags, sample rate, bit depth, file/CUE info) and library removal from each track's <code>•••</code> button.</li>
+            <li><strong>Album art &amp; lock screen:</strong> Embedded art, sidecar images, and Cover Art Archive lookup cached on device, with Lock Screen and Control Center controls.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots">
+      <h2>Screenshots</h2>
+      <p class="muted">Built for dark mode across speaker playback, USB-C DAC listening, and hardware rate verification.</p>
+      <div class="gallery">
+        <figure>
+          <img class="phone" src="images/speaker.png" alt="Geosmin for iOS playing through the iPhone speaker">
+          <figcaption>Library view on the built-in speaker (48 kHz).</figcaption>
+        </figure>
+        <figure>
+          <img class="phone" src="images/dac-playback.png" alt="Geosmin for iOS playing 24-bit 192 kHz FLAC through a USB-C DAC">
+          <figcaption>24-bit / 192 kHz FLAC via Kiwi Ears Allegro Mini.</figcaption>
+        </figure>
+        <figure>
+          <img class="phone" src="images/dac-capabilities.png" alt="Geosmin for iOS DAC capabilities screen">
+          <figcaption>DAC Capabilities rate probe.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section>
+      <div class="note">
+        <h2>Project status</h2>
+        <p class="muted">Geosmin for iOS is currently tested on physical USB-C iPhones with both portable dongles (Kiwi Ears Allegro Mini) and desktop DACs (Topping DX5 II). Source code will be pushed to <a href="https://github.com/superxor/Geosmin-iOS">superxor/Geosmin-iOS</a> once the initial feature set is finalized.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Companion to <a href="https://superxor.github.io/Geosmin/">Geosmin for macOS</a>. Named after <a href="https://en.wikipedia.org/wiki/Geosmin">geosmin</a>, the compound behind the smell of rain on soil.</p>
+    </div>
+  </footer>
+</body>
+</html>
