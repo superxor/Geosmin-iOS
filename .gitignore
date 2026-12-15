@@ -1,0 +1,12 @@
+# Xcode
+xcuserdata/
+*.xcuserstate
+DerivedData/
+*.xcscmblueprint
+
+# SwiftPM build artifacts
+.build/
+Audio/.build/
+
+# macOS
+.DS_Store

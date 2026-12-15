@@ -23,7 +23,7 @@
 
 ---
 
-> Source code and builds will be published here once the iOS app settles down. See the [project page](https://superxor.github.io/Geosmin-iOS/) for more screenshots and hardware details.
+> **Not on the App Store yet**: I'm still waiting for Apple to confirm my developer account, so I can't publish the app there. The source is public in the meantime — build and run it on your own device with Xcode. See the [project page](https://superxor.github.io/Geosmin-iOS/) for more screenshots and hardware details.
 
 ## Standalone iPhone player
 
@@ -63,6 +63,10 @@ Why DSD256 is the ceiling for DoP: DoP packs 16 DSD bits per 24-bit PCM sample, 
 | WAV / AIFF / CAF | `.wav` `.aif` `.aiff` `.caf` | 48 kHz PCM | Native rate PCM |
 | MP3 | `.mp3` | 48 kHz PCM | Native rate PCM |
 | CUE sheets | `.cue` | Gapless track splitting | Gapless track splitting |
+
+## Build from source
+
+Requires Xcode 16+ and iOS 18+. Open `Geosmin.xcodeproj`, set your Apple ID team under *Signing & Capabilities*, connect an iPhone, and run — the local `Audio` package (`GeosminAudio`) builds automatically with the project.
 
 ## Companion app
 
