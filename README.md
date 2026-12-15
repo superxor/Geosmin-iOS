@@ -12,6 +12,7 @@
 <a href="https://superxor.github.io/Geosmin-iOS/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2f8cff?style=flat-square" alt="Website"/></a>
 <a href="https://github.com/superxor/Geosmin-iOS/"><img src="https://img.shields.io/badge/platform-iOS%2018+-blue.svg?label=Platform&style=flat-square&logo=apple" alt="Platform"/></a>
 <a href="https://github.com/superxor/Geosmin"><img src="https://img.shields.io/badge/companion-Geosmin%20for%20macOS-9e9e9e?style=flat-square" alt="Geosmin for macOS"/></a>
+<a href="https://github.com/superxor/Geosmin-iOS/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-ffa726?style=flat-square" alt="License"/></a>
 
 <br/>
 <br/>
@@ -72,6 +73,6 @@ Requires Xcode 16+ and iOS 18+. Open `Geosmin.xcodeproj`, set your Apple ID team
 
 Looking for macOS with Core Audio exclusive hog mode and native DoP? See [Geosmin for macOS](https://github.com/superxor/Geosmin).
 
-## Free & open source
+## Free for personal use
 
-Geosmin for iOS is free and 100% open source. There is no analytics collection, no telemetry, and no ads. Your music library stays on your iPhone.
+Geosmin for iOS is free for personal, noncommercial use, licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) — the same license as [Geosmin for macOS](https://github.com/superxor/Geosmin). The source is public to read, modify, and share; commercial use requires a separate license. There is no analytics collection, no telemetry, and no ads. Your music library stays on your iPhone.
