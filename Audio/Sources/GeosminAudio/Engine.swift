@@ -1158,7 +1158,12 @@ public final class PlaybackEngine {
             }
         }
 
-        ring.reset()
+        // Producer-side discard: performSeek runs on the decode thread, the
+        // ring's only writer, so the consumer adopts the snapshot on its
+        // next callback. Pre-seek bytes drop; anything written after this
+        // point is new post-seek audio and is kept. (The old whole-ring
+        // reset() blocked the render callback on a mutex mid-playback.)
+        ring.discardBuffered()
         lock.lock()
         renderedFrames = seekOutFrame
         decodedFrames = seekOutFrame
