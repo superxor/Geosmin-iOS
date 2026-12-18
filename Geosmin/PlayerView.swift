@@ -1062,8 +1062,17 @@ private struct PlayerBar: View {
     let onNext: () -> Void
     let onCapabilities: () -> Void
 
+    /// Thumb position while dragging. Two problems it solves: the 0.4 s tick
+    /// keeps re-rendering the bar with the engine's (lagging) position, which
+    /// yanked the thumb back mid-drag; and the slider's continuous value
+    /// changes fired a full engine seek per touch event. The drag now moves
+    /// local state only, and one seek goes out on release.
+    @State private var scrubPosition: Double?
+    @State private var isScrubbing = false
+
     var body: some View {
         let shown = playback.snapshot
+        let displayPosition = scrubPosition ?? shown.position
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 CoverArt(
@@ -1112,13 +1121,29 @@ private struct PlayerBar: View {
                 }
             }
             HStack {
-                Text(clock(shown.position))
+                Text(clock(displayPosition))
                 Slider(
                     value: Binding(
-                        get: { shown.position },
-                        set: onSeek
+                        get: { displayPosition },
+                        set: { newValue in
+                            if isScrubbing {
+                                scrubPosition = newValue
+                            } else {
+                                // VoiceOver / accessibility adjustments never
+                                // enter the editing lifecycle; commit those
+                                // straight away.
+                                onSeek(newValue)
+                            }
+                        }
                     ),
-                    in: 0...max(shown.duration, 1)
+                    in: 0...max(shown.duration, 1),
+                    onEditingChanged: { editing in
+                        isScrubbing = editing
+                        if !editing, let target = scrubPosition {
+                            scrubPosition = nil
+                            onSeek(target)
+                        }
+                    }
                 )
                 .disabled(shown.duration <= 0)
                 Text(clock(shown.duration))
