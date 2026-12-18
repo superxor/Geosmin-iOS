@@ -223,8 +223,17 @@ struct PlayerView: View {
         }
         .onOpenURL { model.importFiles([$0]) }
         .task { model.start() }
-        .onReceive(Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()) { _ in
-            model.tick()
+        // Lifetime-bound polling instead of an inline
+        // Timer.publish(...).autoconnect(): the struct re-initializes on
+        // every re-render, and each pass constructed - and autoconnect()
+        // started - a fresh 2.5 Hz timer whose teardown was left to Combine
+        // deallocation. The loop exits on cancellation when the view leaves.
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 400_000_000) }
+                catch { return }
+                model.tick()
+            }
         }
     }
 
