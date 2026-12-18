@@ -252,6 +252,7 @@ final class PlayerModel: ObservableObject {
     private var radioPlayer: AVPlayer?
     private var commandsInstalled = false
     private var routeObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
     private var didStart = false
     private static let stationKey = "geosmin.stations"
     private static let radioSeedKey = "geosmin.radioSeeded"
@@ -310,14 +311,54 @@ final class PlayerModel: ObservableObject {
     func start() {
         guard !didStart else { return }
         didStart = true
+        let session = AVAudioSession.sharedInstance()
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
-            object: AVAudioSession.sharedInstance(),
+            object: session,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.engine.clearCarrierCache()
                 self?.refreshOutput()
+                guard let self else { return }
+                let device = self.engine.describeOutput()
+                // A session tuned for a rate-negotiating route cannot follow
+                // the audio to a built-in speaker or Bluetooth output. Stop
+                // instead of resampling at the wrong rate; the play button
+                // restarts the track on the new route.
+                if self.engine.isNegotiatingSession, !device.negotiates {
+                    self.engine.stop()
+                    self.snapshot = .empty
+                    self.status = "Stopped: \(device.name) cannot play the negotiated DAC rate."
+                    self.tick()
+                }
+            }
+        }
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in
+                guard let self else { return }
+                if let typeValue = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt {
+                    switch AVAudioSession.InterruptionType(rawValue: typeValue) {
+                    case .began:
+                        self.engine.noteInterruptionBegan()
+                    case .ended:
+                        var shouldResume = false
+                        if let optionsValue = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt {
+                            shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsValue).contains(.shouldResume)
+                        }
+                        self.engine.noteInterruptionEnded(shouldResume: shouldResume)
+                        if shouldResume, self.radioStation != nil {
+                            self.radioPlayer?.play()
+                        }
+                    default:
+                        break
+                    }
+                }
+                self.tick()
             }
         }
         refreshOutput()
@@ -818,6 +859,13 @@ final class PlayerModel: ObservableObject {
         }
         engine.stop()
         installCommands()
+        // The engine only sets .playback when a file plays. A station played
+        // first would otherwise run under the default audio category: muted
+        // by the silent switch and dead once the app leaves the foreground,
+        // despite the background-audio declaration.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
         let player = AVPlayer(url: url)
         radioPlayer = player
         radioStation = station

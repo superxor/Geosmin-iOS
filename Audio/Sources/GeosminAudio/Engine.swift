@@ -118,6 +118,10 @@ public final class PlaybackEngine {
     private var eof = false
     private var ended = false
     private var decodeActive = false
+    /// Bumped every time a decode loop is (re)launched so a superseded
+    /// instance's defer cannot clear `decodeActive` out from under its
+    /// replacement.
+    private var decodeGeneration = 0
     /// Whether the output unit/engine is actually started. The system stops
     /// it behind our back during audio interruptions, so resume() checks this
     /// to restart the hardware instead of only clearing `paused`.
@@ -357,25 +361,106 @@ public final class PlaybackEngine {
         lock.unlock()
     }
 
-    public func resume() {
+    /// Resumes a paused (or interruption-stopped) track. Returns false when
+    /// nothing is running, so callers can fall back to starting over. The
+    /// system stops our output unit behind our back during an audio
+    /// interruption; when the engine still believes it is running, restart
+    /// the hardware before clearing `paused`, or playback would claim to run
+    /// over silence.
+    @discardableResult
+    public func resume() -> Bool {
+        gate.lock()
+        defer { gate.unlock() }
         lock.lock()
-        if running { paused = false }
+        let wasRunning = running
+        let started = unitStarted
+        lock.unlock()
+        guard wasRunning else { return false }
+        if !started {
+            try? AVAudioSession.sharedInstance().setActive(true)
+            if let unit {
+                AudioOutputUnitStart(unit)
+            } else if let audioEngine {
+                try? audioEngine.start()
+            }
+            lock.lock()
+            unitStarted = true
+            lock.unlock()
+        }
+        lock.lock()
+        paused = false
+        lock.unlock()
+        return true
+    }
+
+    /// An audio interruption began: the system stopped the output unit
+    /// without telling us. Mark the hardware as not started so the next
+    /// resume() restarts it, and hold the decode thread.
+    public func noteInterruptionBegan() {
+        lock.lock()
+        unitStarted = false
+        if running { paused = true }
         lock.unlock()
     }
 
+    /// An audio interruption ended. Resumes only when the system says the
+    /// app should; otherwise the track stays paused for the user.
+    public func noteInterruptionEnded(shouldResume: Bool) {
+        guard shouldResume else { return }
+        _ = resume()
+    }
+
+    /// Whether the running session is tuned for a rate-negotiating route
+    /// (USB DAC or wired headphones). A route change to an output that does
+    /// not negotiate leaves that tuning meaningless.
+    public var isNegotiatingSession: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return negotiating && running
+    }
+
     public func seek(to seconds: Double) {
-        var relaunch = false
         lock.lock()
         pendingSeek = max(0, seconds)
         resetDoPPhase = true
         eof = false
         ended = false
-        if running && !decodeActive {
-            decodeActive = true
-            relaunch = true
-        }
+        // A track that ended naturally left the decode thread dead but the
+        // pull and the output unit alive; seeking must bring the decoder
+        // back or the pendingSeek would sit unconsumed and the UI would
+        // claim a position that never plays. decodeActive can read stale
+        // while a dying loop is between its return and its defer, so
+        // !running flags a relaunch too.
+        let relaunch = pull != nil && (!decodeActive || !running)
         lock.unlock()
         if relaunch {
+            // The relaunch re-validates under the lifecycle gate on a
+            // background hop: a concurrent stop()/play() could otherwise
+            // tear the session down mid-flight, and a loop relaunched
+            // against a stopped engine would never see running=false and
+            // would wedge the stop's decodeQueue.sync. The gate can also be
+            // held by a running play() setup - blocking the UI slider on it
+            // would reintroduce main-thread stalls.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.relaunchDecoderIfStalled()
+            }
+        }
+    }
+
+    private func relaunchDecoderIfStalled() {
+        gate.lock()
+        lock.lock()
+        let restart = pull != nil && (!decodeActive || !running)
+        if restart {
+            running = true
+            decodeActive = true
+            // Supersede any loop still unwinding, so its defer cannot clear
+            // decodeActive out from under the replacement.
+            decodeGeneration &+= 1
+        }
+        lock.unlock()
+        gate.unlock()
+        if restart {
             decodeQueue.async { [weak self] in self?.decodeLoop() }
         }
     }
@@ -919,6 +1004,10 @@ public final class PlaybackEngine {
     }
 
     private func decodeLoop() {
+        lock.lock()
+        decodeGeneration &+= 1
+        let generation = decodeGeneration
+        lock.unlock()
         let left = UnsafeMutablePointer<Float>.allocate(capacity: 2048)
         let right = UnsafeMutablePointer<Float>.allocate(capacity: 2048)
         let dopBytes = UnsafeMutablePointer<UInt8>.allocate(capacity: 2048 * 4)
@@ -931,7 +1020,11 @@ public final class PlaybackEngine {
             dsdL.deallocate()
             dsdR.deallocate()
             lock.lock()
-            decodeActive = false
+            // A relaunched loop owns the flag now; a superseded instance
+            // must not clear it and strand the live decoder.
+            if decodeGeneration == generation {
+                decodeActive = false
+            }
             lock.unlock()
         }
         while true {
