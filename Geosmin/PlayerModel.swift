@@ -591,22 +591,34 @@ final class PlayerModel: ObservableObject {
             return (key: key, files: files, album: sample.album, artist: artist)
         }
         guard !missing.isEmpty else { return }
+        // Bounded concurrency: each miss can fan out to a MusicBrainz search
+        // plus a CoverArtArchive download, and both services rate-limit -
+        // a full library would otherwise fire one request pair per album
+        // simultaneously and get throttled wholesale. Four at a time keeps
+        // the well-behaved path fast without tripping the limits.
+        let concurrency = 4
         await withTaskGroup(of: (String, UIImage?).self) { group in
-            for entry in missing {
-                group.addTask {
-                    guard let data = await AlbumArt.resolve(
-                        key: entry.key,
-                        files: entry.files,
-                        album: entry.album,
-                        artist: entry.artist,
-                        allowSharedCover: allowSharedCover
-                    ), let image = UIImage(data: data) else {
-                        return (entry.key, nil)
+            var iterator = missing.makeIterator()
+            var active = 0
+            while true {
+                while active < concurrency, let entry = iterator.next() {
+                    active += 1
+                    group.addTask {
+                        guard let data = await AlbumArt.resolve(
+                            key: entry.key,
+                            files: entry.files,
+                            album: entry.album,
+                            artist: entry.artist,
+                            allowSharedCover: allowSharedCover
+                        ), let image = UIImage(data: data) else {
+                            return (entry.key, nil)
+                        }
+                        return (entry.key, image)
                     }
-                    return (entry.key, image)
                 }
-            }
-            for await (key, image) in group {
+                guard active > 0 else { break }
+                let (key, image) = await group.next()!
+                active -= 1
                 if let image {
                     artwork[key] = image
                 }
