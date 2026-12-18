@@ -24,16 +24,15 @@ func packDoP(source: DSDByteSource, into: UnsafeMutablePointer<Int32>, frames: I
 
 struct OutputRequest {
     let rate: Double
-    let wantsDoP: Bool
 }
 
-func outputRequest(facts: TrackFacts, negotiates: Bool, allowsDoP: Bool) -> OutputRequest {
-    guard negotiates else { return OutputRequest(rate: 48_000, wantsDoP: false) }
-    if allowsDoP, let dsd = facts.dsdRate, let carrier = dopCarrier(dsdRate: dsd) {
-        return OutputRequest(rate: carrier, wantsDoP: true)
-    }
+/// Rate the output session should negotiate for a track. iOS plays DSD as
+/// PCM (README), so there is no DoP-carrier selection here - the DSD
+/// carrier check lives in the engine's play() setup.
+func outputRequest(facts: TrackFacts, negotiates: Bool) -> OutputRequest {
+    guard negotiates else { return OutputRequest(rate: 48_000) }
     let rate = facts.pcmRate > 0 ? min(facts.pcmRate, 768_000) : 48_000
-    return OutputRequest(rate: rate, wantsDoP: false)
+    return OutputRequest(rate: rate)
 }
 
 func rateMatches(_ requested: Double, _ actual: Double) -> Bool {

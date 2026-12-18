@@ -112,7 +112,7 @@ public final class PlaybackEngine {
     private var unit: AudioComponentInstance?
     private var audioEngine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
-    private var pull: Pull?
+    private var pull: ResamplingPull?
     private var running = false
     private var paused = false
     private var eof = false
@@ -126,7 +126,6 @@ public final class PlaybackEngine {
     /// it behind our back during audio interruptions, so resume() checks this
     /// to restart the hardware instead of only clearing `paused`.
     private var unitStarted = false
-    private var useDoP = false
     private var negotiating = false
     private var sessionActive = false
     private var verifiedCarriers: [String: Set<Int>] = [:]
@@ -139,9 +138,6 @@ public final class PlaybackEngine {
     private var transitions: [TrackTransition] = []
     private var completedTransitions = 0
     private var pendingSeek: Double?
-    private var dopPhase = 0
-    private var resetDoPPhase = false
-    private var dopScratch = [UInt8](repeating: 0, count: 8192 * 4)
     private var pcmScratch = [UInt8](repeating: 0, count: 8192 * 8)
     private let dacCapacity = 16384
     private var dacInterleaved: UnsafeMutablePointer<Int32>?
@@ -160,10 +156,9 @@ public final class PlaybackEngine {
         // Safety net: the RemoteIO render callback's refCon is an unretained
         // pointer, so releasing this object while the unit still runs would
         // leave the callback firing against freed memory. Tear the hardware
-        // down first. A running decode loop cannot be active here: its queue
-        // closure captures self weakly and holds it strongly only for the
-        // duration of the call; the AVAudioEngine source node also captures
-        // self weakly and is safe by construction.
+        // down first. A running decode loop holds self strongly for the
+        // duration of its call, so it cannot be active here; the AVAudioEngine
+        // path captures self weakly and is safe by construction.
         if let unit {
             AudioOutputUnitStop(unit)
             AudioUnitUninitialize(unit)
@@ -281,7 +276,7 @@ public final class PlaybackEngine {
             openedRate = try activateSession(preferred: pcmAsk, forceReset: false)
             rate = openedRate.rate > 0 ? openedRate.rate : pcmAsk
         } else {
-            let request = outputRequest(facts: facts, negotiates: current.negotiates, allowsDoP: false)
+            let request = outputRequest(facts: facts, negotiates: current.negotiates)
             openedRate = try activateSession(preferred: request.rate, forceReset: false)
             if openedRate.negotiates && openedRate.rate < request.rate * 0.98 {
                 throw AudioFailure(message: "Your DAC does not support \(facts.detail)")
@@ -313,7 +308,6 @@ public final class PlaybackEngine {
             maxSourceFrames: maxSourceFrames,
             startOutputFrame: 0
         )
-        let activePull: Pull = .pcm(resampling)
         if openedRate.negotiates {
             // A USB DAC clocks from an integer stream. Float samples reach it as silence.
             try prepareUnit(rate: rate, integer: true, planar: true)
@@ -332,8 +326,7 @@ public final class PlaybackEngine {
             duration: effectiveDuration
         )
         lock.lock()
-        pull = activePull
-        useDoP = false
+        pull = resampling
         negotiating = openedRate.negotiates
         running = true
         paused = false
@@ -349,7 +342,6 @@ public final class PlaybackEngine {
         transitions = []
         completedTransitions = 0
         pendingSeek = nil
-        dopPhase = 0
         actualRate = rate
         duration = effectiveDuration
         self.title = title
@@ -456,7 +448,6 @@ public final class PlaybackEngine {
     public func seek(to seconds: Double) {
         lock.lock()
         pendingSeek = max(0, seconds)
-        resetDoPPhase = true
         eof = false
         ended = false
         // A track that ended naturally left the decode thread dead but the
@@ -599,22 +590,10 @@ public final class PlaybackEngine {
     }
 
     fileprivate func render(_ data: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
-        let buffers = UnsafeMutableAudioBufferListPointer(data)
-        guard frames > 0 else { return }
-        lock.lock()
-        let isPaused = paused
-        let dop = useDoP
-        let isEOF = eof
-        if resetDoPPhase {
-            dopPhase = 0
-            resetDoPPhase = false
-        }
-        lock.unlock()
-        if dop {
-            renderDoP(buffers, frames: frames, paused: isPaused, eof: isEOF)
-        } else {
-            renderIntegerPCM(data, frames: frames)
-        }
+        // iOS plays DSD as PCM (README): the ring always holds PCM, so the
+        // render callback has a single output shape. The macOS companion's
+        // DoP-carrier path is dead weight here.
+        renderIntegerPCM(data, frames: frames)
     }
 
     private var currentEOF: Bool {
@@ -849,70 +828,6 @@ public final class PlaybackEngine {
         return Int32((Double(clamped) * 2147483647).rounded())
     }
 
-    private func renderDoP(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int, paused: Bool, eof: Bool) {
-        let planar = buffers.count >= 2 && buffers[0].mData != nil && buffers[1].mData != nil
-        guard planar || buffers.first?.mData != nil else { return }
-        let limit = min(frames, dopScratch.count / 4)
-        var done = 0
-        while done < frames {
-            let n = min(limit, frames - done)
-            let gotFrames: Int
-            if paused {
-                gotFrames = 0
-            } else {
-                let got = dopScratch.withUnsafeMutableBufferPointer { buf in
-                    ring.read(buf.baseAddress!, count: n * 4)
-                }
-                gotFrames = got / 4
-            }
-            dopScratch.withUnsafeBufferPointer { buf in
-                let left = planar ? buffers[0].mData?.assumingMemoryBound(to: Int32.self) : nil
-                let right = planar ? buffers[1].mData?.assumingMemoryBound(to: Int32.self) : nil
-                let interleaved = buffers.first?.mData?.assumingMemoryBound(to: Int32.self)
-                for i in 0..<n {
-                    let marker: UInt32 = (dopPhase & 1) == 0 ? 0x05 : 0xFA
-                    dopPhase += 1
-                    let b0: UInt8
-                    let b1: UInt8
-                    let b2: UInt8
-                    let b3: UInt8
-                    if i < gotFrames {
-                        b0 = buf[i * 4]
-                        b1 = buf[i * 4 + 1]
-                        b2 = buf[i * 4 + 2]
-                        b3 = buf[i * 4 + 3]
-                    } else {
-                        b0 = dsdSilenceByte
-                        b1 = dsdSilenceByte
-                        b2 = dsdSilenceByte
-                        b3 = dsdSilenceByte
-                    }
-                    let wordL = ((marker << 16) | (UInt32(b0) << 8) | UInt32(b1)) << 8
-                    let wordR = ((marker << 16) | (UInt32(b2) << 8) | UInt32(b3)) << 8
-                    if let left, let right {
-                        left[done + i] = Int32(bitPattern: wordL)
-                        right[done + i] = Int32(bitPattern: wordR)
-                    } else if let interleaved {
-                        interleaved[(done + i) * 2] = Int32(bitPattern: wordL)
-                        interleaved[(done + i) * 2 + 1] = Int32(bitPattern: wordR)
-                    }
-                }
-            }
-            if !paused {
-                lock.lock()
-                renderedFrames += Int64(gotFrames)
-                lock.unlock()
-            }
-            if gotFrames < n && eof && !paused {
-                lock.lock()
-                ended = true
-                running = false
-                lock.unlock()
-            }
-            done += n
-        }
-    }
-
     private func makePull(
         reader: PCMReader,
         outputRate: Double,
@@ -992,7 +907,7 @@ public final class PlaybackEngine {
                 let pcmAsk = min(max(facts.pcmRate, 48_000), 768_000)
                 guard rateMatches(pcmAsk, rate) else { return nil }
             } else {
-                let wanted = outputRequest(facts: facts, negotiates: true, allowsDoP: false).rate
+                let wanted = outputRequest(facts: facts, negotiates: true).rate
                 guard rateMatches(wanted, rate) else { return nil }
             }
         }
@@ -1047,15 +962,9 @@ public final class PlaybackEngine {
         lock.unlock()
         let left = UnsafeMutablePointer<Float>.allocate(capacity: 2048)
         let right = UnsafeMutablePointer<Float>.allocate(capacity: 2048)
-        let dopBytes = UnsafeMutablePointer<UInt8>.allocate(capacity: 2048 * 4)
-        let dsdL = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
-        let dsdR = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
         defer {
             left.deallocate()
             right.deallocate()
-            dopBytes.deallocate()
-            dsdL.deallocate()
-            dsdR.deallocate()
             lock.lock()
             // A relaunched loop owns the flag now; a superseded instance
             // must not clear it and strand the live decoder.
@@ -1083,7 +992,7 @@ public final class PlaybackEngine {
                 continue
             }
             switch active {
-            case .pcm(let pcmPull):
+            case .some(let pcmPull):
                 let n = pcmPull.read(left: left, right: right, frames: 1024)
                 if n == 0 {
                     lock.lock()
@@ -1097,7 +1006,7 @@ public final class PlaybackEngine {
                             startOutputFrame: boundary
                         )
                         lock.lock()
-                        pull = .pcm(nextPull)
+                        pull = nextPull
                         lock.unlock()
                         continue
                     }
@@ -1117,30 +1026,13 @@ public final class PlaybackEngine {
                 lock.lock()
                 decodedFrames += Int64(n)
                 lock.unlock()
-            case .dop(let source):
-                let got = source.readBytes(left: dsdL, right: dsdR, count: 2048)
-                let whole = got - (got % 2)
-                let frames = whole / 2
-                if frames == 0 {
-                    lock.lock()
-                    eof = true
-                    lock.unlock()
-                    return
-                }
-                for i in 0..<frames {
-                    dopBytes[i * 4] = dsdL[i * 2]
-                    dopBytes[i * 4 + 1] = dsdL[i * 2 + 1]
-                    dopBytes[i * 4 + 2] = dsdR[i * 2]
-                    dopBytes[i * 4 + 3] = dsdR[i * 2 + 1]
-                }
-                _ = ring.write(dopBytes, count: frames * 4)
             case nil:
                 return
             }
         }
     }
 
-    private func performSeek(to displayedSeconds: Double, currentPull: Pull?, rate: Double) -> Pull? {
+    private func performSeek(to displayedSeconds: Double, currentPull: ResamplingPull?, rate: Double) -> ResamplingPull? {
         lock.lock()
         let playing = playingTrack
         let decoding = decodingTrack
@@ -1173,18 +1065,13 @@ public final class PlaybackEngine {
                 maxSourceFrames: limit,
                 startOutputFrame: seekOutFrame
             )
-            targetPull = .pcm(rebuilt)
+            targetPull = rebuilt
             lock.lock()
             pull = targetPull
             lock.unlock()
         } else if let targetPull {
-            switch targetPull {
-            case .pcm(let pcmPull):
-                let limit: Int64? = playing?.spec.cueEnd.map { Int64(max(0, $0 - fileSeconds) * pcmPull.sourceRate) }
-                _ = pcmPull.seek(to: fileSeconds, maxSourceFrames: limit, outputFrame: seekOutFrame)
-            case .dop(let source):
-                _ = source.seek(to: fileSeconds)
-            }
+            let limit: Int64? = playing?.spec.cueEnd.map { Int64(max(0, $0 - fileSeconds) * targetPull.sourceRate) }
+            _ = targetPull.seek(to: fileSeconds, maxSourceFrames: limit, outputFrame: seekOutFrame)
         }
 
         // Producer-side discard: performSeek runs on the decode thread, the
@@ -1457,8 +1344,4 @@ public final class PlaybackEngine {
     }
 }
 
-private enum Pull {
-    case pcm(ResamplingPull)
-    case dop(DSDByteSource)
-}
 #endif

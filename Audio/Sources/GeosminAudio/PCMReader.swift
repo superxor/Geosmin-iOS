@@ -15,7 +15,6 @@ struct TrackFacts: Sendable, Equatable {
     let pcmRate: Double
     let duration: Double
     let dsdRate: Int?
-    var wantsDoP: Bool { dopCarrier(dsdRate: dsdRate ?? 0) != nil }
 }
 
 func formatHz(_ rate: Double) -> String {
