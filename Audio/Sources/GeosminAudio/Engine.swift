@@ -262,7 +262,12 @@ public final class PlaybackEngine {
         let reader = pcmReader(from: opened)
         let startOffset = cueStart ?? 0
         if startOffset > 0.05 {
-            _ = reader.seek(to: startOffset)
+            // Honored, not discarded: a failed seek would otherwise play the
+            // backing file from 0 - the album opening instead of the
+            // requested CUE track - with no signal to the user.
+            guard reader.seek(to: startOffset) else {
+                throw AudioFailure(message: "Couldn't start \(title) at its cue position")
+            }
         }
         let maxSourceFrames: Int64? = cueEnd.map { end in
             Int64(max(0, end - startOffset) * reader.sampleRate)
@@ -971,7 +976,10 @@ public final class PlaybackEngine {
         }
         let startOffset = next.cueStart ?? 0
         if startOffset > 0.05 {
-            _ = reader.seek(to: startOffset)
+            // A failed seek must not chain the successor into playing the
+            // backing file from its start; drop the chain instead and let
+            // the current track end so the queue advance restarts properly.
+            guard reader.seek(to: startOffset) else { return nil }
         }
         let nextLimit: Int64? = next.cueEnd.map { Int64(max(0, $0 - startOffset) * reader.sampleRate) }
         let nextDuration: Double
@@ -1121,7 +1129,8 @@ public final class PlaybackEngine {
         let offset = max(0, displayedSeconds)
         let cueStart = playing?.spec.cueStart ?? 0
         let fileSeconds = cueStart + offset
-        let seekOutFrame = Int64(offset * rate)
+        // Nearest output frame, not truncated (matches the reader rounding).
+        let seekOutFrame = Int64((offset * rate).rounded())
         var targetPull = currentPull
 
         if alreadyChained, let playing,

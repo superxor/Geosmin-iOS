@@ -60,6 +60,7 @@ final class SACDBytes: DSDByteSource {
     let duration: Double
     var position: Double { csacd_get_position(reader) }
     private let reader: OpaquePointer
+    private let fileURL: URL
 
     init(url: URL, trackNumber: Int) throws {
         var err = [CChar](repeating: 0, count: 256)
@@ -68,6 +69,7 @@ final class SACDBytes: DSDByteSource {
             throw AudioFailure(message: msg.isEmpty ? "Couldn't open SACD ISO track \(trackNumber)" : msg)
         }
         reader = handle
+        fileURL = url
         dsdRate = 2_822_400
         duration = csacd_get_duration(handle)
     }
@@ -76,8 +78,15 @@ final class SACDBytes: DSDByteSource {
 
     func readBytes(left: UnsafeMutablePointer<UInt8>, right: UnsafeMutablePointer<UInt8>, count: Int) -> Int {
         guard count > 0 else { return 0 }
-        let n = csacd_read_dsd(reader, left, right, Int32(count))
-        return max(0, Int(n))
+        let got = Int(csacd_read_dsd(reader, left, right, Int32(count)))
+        // csacd_read_dsd returns 0 at track EOF and < 0 on error (csacd.h).
+        // Keep the graceful EOF behavior but make a genuine read error
+        // visible instead of silently ending the track.
+        if got < 0 {
+            fputs("SACD ISO read error (\(got)) in \(fileURL.lastPathComponent) - treating as end of track\n", stderr)
+            return 0
+        }
+        return got
     }
 
     func seek(to seconds: Double) -> Bool {

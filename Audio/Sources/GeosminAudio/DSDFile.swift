@@ -66,7 +66,9 @@ final class DSDFile: DSDByteSource {
     }
 
     func seek(to seconds: Double) -> Bool {
-        var byte = Int(max(0, seconds) * Double(dsdRate) / 8)
+        // Nearest byte, not truncated; the word-boundary snap below limits
+        // the difference, but rounding is strictly closer.
+        var byte = Int((max(0, seconds) * Double(dsdRate) / 8).rounded())
         byte = min(byte, validBytes)
         byteCursor = byte - (byte % 2)
         loadedBlock = -1

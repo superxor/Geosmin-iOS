@@ -8,6 +8,7 @@ final class StandardPCM: PCMReader {
     private(set) var position: Double = 0
     private var file: ExtAudioFileRef?
     private var framesRead: Int64 = 0
+    private let totalFrames: Int64
 
     init(url: URL) throws {
         var audioFile: ExtAudioFileRef?
@@ -45,6 +46,7 @@ final class StandardPCM: PCMReader {
         file = audioFile
         sampleRate = fileFormat.mSampleRate
         sourceBits = Int(fileFormat.mBitsPerChannel)
+        totalFrames = max(frames, 0)
         duration = frames > 0 ? Double(frames) / fileFormat.mSampleRate : 0
     }
 
@@ -67,7 +69,15 @@ final class StandardPCM: PCMReader {
         let err = withUnsafeMutablePointer(to: &list) { ptr in
             ExtAudioFileRead(file, &count, ptr)
         }
-        let got = err == noErr ? Int(count) : 0
+        // ExtAudioFileRead returns noErr on success (count is 0 at EOF) and a
+        // negative OSStatus on error. Collapsing both into 0 let a genuine
+        // decode error silently end the track, indistinguishable from a clean
+        // finish; keep the graceful EOF return but make the error visible.
+        guard err == noErr else {
+            fputs("ExtAudioFileRead failed (\(err)) - treating as end of track\n", stderr)
+            return 0
+        }
+        let got = Int(count)
         for i in 0..<got {
             left[i] = interleaved[i * 2]
             right[i] = interleaved[i * 2 + 1]
@@ -79,7 +89,11 @@ final class StandardPCM: PCMReader {
 
     func seek(to seconds: Double) -> Bool {
         guard let file else { return false }
-        let frame = Int64(max(0, seconds) * sampleRate)
+        // Round to the nearest frame: Int64(...) truncates, so times whose
+        // product lands a hair below the integer (4.35 s * 44100 =
+        // 191834.99999999997) seeked one frame early.
+        var frame = Int64((max(0, seconds) * sampleRate).rounded())
+        if totalFrames > 0 { frame = min(frame, totalFrames) }
         guard ExtAudioFileSeek(file, frame) == noErr else { return false }
         framesRead = frame
         position = sampleRate > 0 ? Double(framesRead) / sampleRate : 0

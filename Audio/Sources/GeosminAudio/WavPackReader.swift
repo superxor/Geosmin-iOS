@@ -94,13 +94,15 @@ final class WavPackFile {
 
     func seek(to seconds: Double) -> Bool {
         let clamped = max(0, seconds)
+        // WavpackSeekSample64 rejects sample >= total_samples, so a target at
+        // the exact end fails; clamp to the last valid position instead.
+        let limit = totalSamples > 0 ? totalSamples - 1 : 0
         let target: Int64
         if isDSD {
-            var bytePos = Int64((clamped * pcmRate).rounded())
-            bytePos = min(bytePos, totalSamples)
+            let bytePos = min(Int64((clamped * pcmRate).rounded()), limit)
             target = bytePos - (bytePos % 2)
         } else {
-            target = min(Int64((clamped * pcmRate).rounded()), totalSamples)
+            target = min(Int64((clamped * pcmRate).rounded()), limit)
         }
         guard WavpackSeekSample64(context, target) != 0 else { return false }
         currentSample = target
