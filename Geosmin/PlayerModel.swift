@@ -272,10 +272,21 @@ final class PlayerModel: ObservableObject {
 
     var library: [QueueItem] {
         guard hideDuplicates else { return queue }
-        return queue.filter { !duplicateIDs.contains($0.id) }
+        if !cachesValid { rebuildLibraryCaches() }
+        return libraryCache
     }
 
-    private var duplicateIDs: Set<String> {
+    /// Memoized library/orderedItems views. The view body touches them on
+    /// every publish - the 2.5 Hz tick re-renders the whole tree - and each
+    /// recomputation is O(n) over the queue (grouping + sort, dictionary
+    /// rebuild). Both caches are rebuilt together and invalidated wherever
+    /// queue, orderIDs, or hideDuplicates changes.
+    private var cachesValid = false
+    private var libraryCache: [QueueItem] = []
+    private var orderedCache: [QueueItem] = []
+
+    private func rebuildLibraryCaches() {
+        cachesValid = true
         var groups: [String: [QueueItem]] = [:]
         for item in queue {
             groups[item.duplicateKey, default: []].append(item)
@@ -287,7 +298,14 @@ final class PlayerModel: ObservableObject {
                 hidden.insert(extra.id)
             }
         }
-        return hidden
+        libraryCache = hideDuplicates ? queue.filter { !hidden.contains($0.id) } : queue
+        let byID = Dictionary(queue.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let ids = orderIDs.isEmpty ? libraryCache.map(\.id) : orderIDs
+        orderedCache = ids.compactMap { byID[$0] }
+    }
+
+    private func invalidateLibraryCaches() {
+        cachesValid = false
     }
 
     var nowPlaying: QueueItem? {
@@ -297,14 +315,14 @@ final class PlayerModel: ObservableObject {
     }
 
     func orderedItems() -> [QueueItem] {
-        let byID = Dictionary(queue.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ids = orderIDs.isEmpty ? library.map(\.id) : orderIDs
-        return ids.compactMap { byID[$0] }
+        if !cachesValid { rebuildLibraryCaches() }
+        return orderedCache
     }
 
     func setHideDuplicates(_ hidden: Bool) {
         hideDuplicates = hidden
         UserDefaults.standard.set(hidden, forKey: Self.hideDuplicatesKey)
+        invalidateLibraryCaches()
         syncNextTrack()
     }
 
@@ -522,6 +540,7 @@ final class PlayerModel: ObservableObject {
             playlists[index].trackIDs.removeAll { !live.contains($0) }
         }
         orderIDs.removeAll { !live.contains($0) }
+        invalidateLibraryCaches()
         if let playing = nowPlaying, !live.contains(playing.id) {
             engine.stop()
             snapshot = .empty
@@ -535,6 +554,7 @@ final class PlayerModel: ObservableObject {
                 let made = await Self.items(for: url)
                 let known = Set(queue.map(\.id))
                 queue.append(contentsOf: made.filter { $0.cueURL == nil && !known.contains($0.id) })
+                invalidateLibraryCaches()
             }
             await loadArtwork(for: queue)
         }
@@ -551,6 +571,7 @@ final class PlayerModel: ObservableObject {
         let items = await Self.scanLibrary()
         if items != queue {
             queue = items
+            invalidateLibraryCaches()
         }
         await loadArtwork(for: queue)
     }
@@ -722,6 +743,7 @@ final class PlayerModel: ObservableObject {
                 AlbumArt.remember(pickedCover, album: first.album, artist: artist)
             }
             queue = kept + items
+            invalidateLibraryCaches()
             await loadArtwork(for: queue)
             busy = false
             if items.isEmpty && notes.isEmpty {
@@ -736,6 +758,7 @@ final class PlayerModel: ObservableObject {
         let ids = list.map(\.id)
         guard let offset = ids.firstIndex(of: item.id) else { return }
         orderIDs = ids
+        invalidateLibraryCaches()
         play(at: offset)
     }
 
