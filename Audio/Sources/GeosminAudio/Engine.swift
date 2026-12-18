@@ -206,25 +206,12 @@ public final class PlaybackEngine {
         cueEnd: Double? = nil,
         next: QueuedTrack? = nil
     ) throws {
-        if !Thread.isMainThread {
-            var thrown: Error?
-            DispatchQueue.main.sync {
-                do {
-                    try self.play(
-                        url: url,
-                        sacdTrack: sacdTrack,
-                        title: title,
-                        cueStart: cueStart,
-                        cueEnd: cueEnd,
-                        next: next
-                    )
-                } catch {
-                    thrown = error
-                }
-            }
-            if let thrown { throw thrown }
-            return
-        }
+        // Runs on the caller's thread. The session and CoreAudio calls below
+        // have no main-thread requirement, and the heavy parts (file open,
+        // rate negotiation polling, the prebuffer wait) used to bounce onto
+        // the main thread via DispatchQueue.main.sync - freezing the UI for
+        // seconds on every track change. Callers marshal results back to
+        // main themselves.
         gate.lock()
         defer { gate.unlock() }
         stopUnlocked()
@@ -398,16 +385,10 @@ public final class PlaybackEngine {
     }
 
     public func probeCapabilities() throws -> [CapabilityRow] {
-        if !Thread.isMainThread {
-            var thrown: Error?
-            var rows: [CapabilityRow] = []
-            DispatchQueue.main.sync {
-                do { rows = try self.probeCapabilities() }
-                catch { thrown = error }
-            }
-            if let thrown { throw thrown }
-            return rows
-        }
+        // Runs on the caller's thread: the seven rate probes each deactivate
+        // and reactivate the session, poll for the hardware rate, and sleep
+        // 0.35 s between asks. Bouncing that onto the main thread froze the
+        // UI for the whole probe; the caller reports results on main.
         gate.lock()
         defer { gate.unlock() }
         stopUnlocked()
@@ -439,10 +420,6 @@ public final class PlaybackEngine {
     }
 
     public func stop() {
-        if !Thread.isMainThread {
-            DispatchQueue.main.sync { self.stop() }
-            return
-        }
         gate.lock()
         defer { gate.unlock() }
         stopUnlocked()
