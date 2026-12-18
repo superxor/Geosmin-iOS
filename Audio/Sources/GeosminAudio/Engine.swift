@@ -156,6 +156,35 @@ public final class PlaybackEngine {
 
     public init() {}
 
+    deinit {
+        // Safety net: the RemoteIO render callback's refCon is an unretained
+        // pointer, so releasing this object while the unit still runs would
+        // leave the callback firing against freed memory. Tear the hardware
+        // down first. A running decode loop cannot be active here: its queue
+        // closure captures self weakly and holds it strongly only for the
+        // duration of the call; the AVAudioEngine source node also captures
+        // self weakly and is safe by construction.
+        if let unit {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+            self.unit = nil
+        }
+        audioEngine?.stop()
+        if let dacInterleaved {
+            dacInterleaved.deallocate()
+            self.dacInterleaved = nil
+        }
+        if let dacLeft {
+            dacLeft.deallocate()
+            self.dacLeft = nil
+        }
+        if let dacRight {
+            dacRight.deallocate()
+            self.dacRight = nil
+        }
+    }
+
     public func snapshot() -> PlaybackSnapshot {
         lock.lock()
         defer { lock.unlock() }
