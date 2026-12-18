@@ -895,7 +895,13 @@ final class PlayerModel: ObservableObject {
 
     private func updateNowPlaying() {
         let shown = playback.snapshot
-        guard !shown.title.isEmpty else { return }
+        guard !shown.title.isEmpty else {
+            // Nothing is loaded (or playback was stopped): drop the stale
+            // lock-screen/Control-Center info instead of leaving the finished
+            // track there with dead controls.
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
         let item = nowPlaying
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: shown.title,

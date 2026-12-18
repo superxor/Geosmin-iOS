@@ -118,6 +118,10 @@ public final class PlaybackEngine {
     private var eof = false
     private var ended = false
     private var decodeActive = false
+    /// Whether the output unit/engine is actually started. The system stops
+    /// it behind our back during audio interruptions, so resume() checks this
+    /// to restart the hardware instead of only clearing `paused`.
+    private var unitStarted = false
     private var useDoP = false
     private var negotiating = false
     private var sessionActive = false
@@ -349,8 +353,12 @@ public final class PlaybackEngine {
                 throw AudioFailure(message: "Couldn't start audio (\(status))")
             }
         } else {
+            stopUnlocked()
             throw AudioFailure(message: "Audio output was not created")
         }
+        lock.lock()
+        unitStarted = true
+        lock.unlock()
     }
 
     public func pause() {
@@ -454,13 +462,25 @@ public final class PlaybackEngine {
         eof = false
         ended = false
         decodeActive = false
+        unitStarted = false
         playingTrack = nil
         decodingTrack = nil
         nextTrack = nil
         transitions = []
         completedTransitions = 0
         currentTrackStartFrame = 0
+        renderedFrames = 0
         decodedFrames = 0
+        // Clear the displayed state too. A stopped engine that keeps its last
+        // title and duration makes the player's resume branch no-op: the play
+        // button after "queue finished" would sit dead over a stale snapshot,
+        // and the slider would keep showing the finished track's position.
+        title = ""
+        formatLine = ""
+        detail = ""
+        routeLine = ""
+        duration = 0
+        actualRate = 48_000
         lock.unlock()
         ring.reset()
     }
