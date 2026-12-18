@@ -137,12 +137,20 @@ enum FileTags {
             guard let chunk = try? handle.read(upToCount: 12), chunk.count == 12 else { break }
             let id = ascii(chunk, 0, 4)
             let size = beInt(chunk, 4, 8)
+            // beInt wraps silently on a malformed size (high bit set); a
+            // negative size would trap the UInt64 conversion in the skip
+            // branch below.
+            guard size >= 0 else { break }
             let start = handle.offsetInFile
             if id == "PROP", size > 0, size < 1_000_000, let body = try? handle.read(upToCount: Int(size)) {
                 var cursor = 4
                 while cursor + 12 <= body.count {
                     let child = ascii(body, cursor, 4)
                     let childSize = beInt(body, cursor + 4, 8)
+                    // beInt wraps on a malformed size; a negative childSize
+                    // would drive `cursor` backwards into the negative-offset
+                    // reads below, so stop parsing the chunk instead.
+                    guard childSize >= 0 else { break }
                     if child == "FS  ", cursor + 16 <= body.count {
                         tags.sampleRate = Double(beInt(body, cursor + 12, 4))
                         tags.bits = 1
@@ -175,7 +183,9 @@ enum FileTags {
             let id = ascii(body, cursor, 4)
             let size = beInt(body, cursor + 4, 8)
             let start = cursor + 12
-            guard size < 1_000_000, start + Int(size) <= body.count else { return }
+            // A wrapped (negative) size would push `cursor` backwards and the
+            // next iteration would read at a negative offset.
+            guard size >= 0, size < 1_000_000, start + Int(size) <= body.count else { return }
             let text = countedText(body, start, Int(size))
             switch id {
             case "DITI": tags.title = text
@@ -335,7 +345,7 @@ enum FileTags {
     }
 
     private static func countedText(_ data: Data, _ offset: Int, _ limit: Int) -> String {
-        guard offset + 4 <= data.count else { return "" }
+        guard offset >= 0, offset + 4 <= data.count else { return "" }
         let count = min(beInt(data, offset, 4), limit - 4, data.count - offset - 4)
         guard count > 0 else { return "" }
         return latin(data.subdata(in: (offset + 4)..<(offset + 4 + count)))
@@ -372,6 +382,7 @@ enum FileTags {
     }
 
     private static func leInt(_ data: Data, _ offset: Int, _ count: Int) -> Int {
+        guard offset >= 0 else { return 0 }
         var value = 0
         for index in 0..<count where offset + index < data.count {
             value |= Int(data[offset + index]) << (8 * index)
@@ -380,6 +391,7 @@ enum FileTags {
     }
 
     private static func beInt(_ data: Data, _ offset: Int, _ count: Int) -> Int {
+        guard offset >= 0 else { return 0 }
         var value = 0
         for index in 0..<count where offset + index < data.count {
             value = (value << 8) | Int(data[offset + index])
@@ -396,7 +408,7 @@ enum FileTags {
     }
 
     private static func ascii(_ data: Data, _ offset: Int, _ count: Int) -> String {
-        guard offset + count <= data.count else { return "" }
+        guard offset >= 0, count >= 0, offset + count <= data.count else { return "" }
         return String(data: data.subdata(in: offset..<(offset + count)), encoding: .ascii) ?? ""
     }
 

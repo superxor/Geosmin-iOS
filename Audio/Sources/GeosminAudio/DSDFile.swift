@@ -125,6 +125,13 @@ final class DSDFile: DSDByteSource {
         guard header.subdata(in: 80..<84) == Data("data".utf8) else {
             throw AudioFailure(message: "\(url.lastPathComponent) has no DSD data chunk")
         }
+        // A declared sample count that exceeds the real file must produce an
+        // error, not garbage duration math downstream.
+        if let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int, fileSize >= 92 {
+            guard samples / 8 <= UInt64(fileSize - 92) else {
+                throw AudioFailure(message: "\(url.lastPathComponent) has a malformed DSF header")
+            }
+        }
         return Parsed(handle: handle, rate: rate, blockSize: block, dataStart: 92, validBytes: Int(samples / 8))
     }
 
@@ -144,6 +151,11 @@ final class DSDFile: DSDByteSource {
             guard chunk.count == 12 else { break }
             let id = String(data: chunk.prefix(4), encoding: .ascii) ?? ""
             let size = loadUnalignedBE(chunk, 4) as UInt64
+            // Malformed sizes must error cleanly, not trap the Int conversions
+            // (readData below, dataBytes, and the child cursor math).
+            guard size <= UInt64(Int.max) else {
+                throw AudioFailure(message: "\(url.lastPathComponent) has a malformed DSDIFF header")
+            }
             let start = handle.offsetInFile
             if id == "PROP" {
                 let body = handle.readData(ofLength: Int(size))
@@ -154,8 +166,22 @@ final class DSDFile: DSDByteSource {
                 while cursor + 12 <= body.count {
                     let child = String(data: body.subdata(in: cursor..<cursor + 4), encoding: .ascii) ?? ""
                     let childSize = loadUnalignedBE(body, cursor + 4) as UInt64
+                    guard childSize <= UInt64(Int.max - 16) else {
+                        throw AudioFailure(message: "\(url.lastPathComponent) has a malformed DSDIFF header")
+                    }
                     if child == "FS  ", cursor + 16 <= body.count {
                         rate = Int(loadUnalignedBE(body, cursor + 12) as UInt32)
+                    }
+                    if child == "CHNL", childSize >= 2, cursor + 14 <= body.count {
+                        // DSDIFF 1.5 spec 3.2.2: big-endian u16 channel count,
+                        // then one 4-byte channel ID per channel. This reader
+                        // only handles interleaved stereo; a multichannel file
+                        // would play scrambled with a doubled duration, so
+                        // refuse it like the DSF parser does.
+                        let numChannels = Int(loadUnalignedBE(body, cursor + 12) as UInt16)
+                        guard numChannels == 2 else {
+                            throw AudioFailure(message: "\(url.lastPathComponent) is not stereo DSD")
+                        }
                     }
                     cursor += 12 + Int(childSize) + (childSize % 2 == 1 ? 1 : 0)
                 }
@@ -164,6 +190,13 @@ final class DSDFile: DSDByteSource {
             } else if id == "DSD " {
                 dataStart = start
                 dataBytes = Int(size)
+                // The declared data length must fit in the real file, or the
+                // duration math downstream would be working on garbage.
+                if let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int, fileSize >= Int(dataStart) {
+                    guard UInt64(fileSize - Int(dataStart)) >= size else {
+                        throw AudioFailure(message: "\(url.lastPathComponent) has a malformed DSDIFF header")
+                    }
+                }
                 break
             } else {
                 try? handle.seek(toOffset: start + size + (size % 2 == 1 ? 1 : 0))
