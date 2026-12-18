@@ -334,9 +334,12 @@ public final class PlaybackEngine {
         lock.unlock()
         ring.reset()
         decodeQueue.async { [weak self] in self?.decodeLoop() }
+        // Prebuffer at least one scratch chunk (8192 stereo frames = 64 KB).
+        // Starting on less than that guarantees an underrun in the first
+        // callback at high rates, where a single callback spans 15 360 frames.
         let deadline = Date().addingTimeInterval(0.6)
         while Date() < deadline {
-            if ring.available >= 4096 || currentEOF { break }
+            if ring.available >= 65_536 || currentEOF { break }
             Thread.sleep(forTimeInterval: 0.01)
         }
         if let audioEngine {
@@ -611,13 +614,31 @@ public final class PlaybackEngine {
             advanceTransitionsLocked()
             lock.unlock()
             done += n
-            if short { break }
+            if short {
+                zeroTail(buffers, from: done, to: frames, sampleSize: MemoryLayout<Float>.size)
+                break
+            }
         }
         if short && isEOF {
             lock.lock()
             ended = true
             running = false
             lock.unlock()
+        }
+    }
+
+    /// Zero-fill frames [start, end) of every buffer in a callback. An
+    /// underrun breaks the fill loop early; when one callback spans more
+    /// frames than a scratch chunk (768 kHz delivers 15 360 frames at a
+    /// 20 ms buffer), the tail past `done` would otherwise reach the DAC
+    /// uninitialized - a noise burst on every underrun.
+    private func zeroTail(_ buffers: UnsafeMutableAudioBufferListPointer, from start: Int, to end: Int, sampleSize: Int) {
+        guard end > start else { return }
+        for buffer in buffers {
+            guard let mData = buffer.mData else { continue }
+            let channels = max(Int(buffer.mNumberChannels), 1)
+            let strideBytes = channels * sampleSize
+            memset(mData.advanced(by: start * strideBytes), 0, (end - start) * strideBytes)
         }
     }
 
@@ -688,7 +709,10 @@ public final class PlaybackEngine {
             advanceTransitionsLocked()
             lock.unlock()
             done += n
-            if short { break }
+            if short {
+                zeroTail(buffers, from: done, to: frames, sampleSize: MemoryLayout<Int32>.size)
+                break
+            }
         }
         if short && isEOF {
             lock.lock()
