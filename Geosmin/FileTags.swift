@@ -262,12 +262,16 @@ enum FileTags {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return ParsedTags() }
         defer { try? handle.close() }
         var tags = ParsedTags()
-        if let head = try? handle.read(upToCount: 2_000_000) {
-            applyID3(head, to: &tags)
-        }
-        if let length = try? handle.seekToEnd(), length >= 128 {
-            try? handle.seek(toOffset: length - 128)
+        let fileSize = handle.seekToEndOfFile()
+        try? handle.seek(toOffset: 0)
+
+        // ID3v1 tag (last 128 bytes), if present. Read first so its size can
+        // be excluded from the MPEG stream estimate below.
+        var id3v1Size = 0
+        if fileSize >= 128 {
+            try? handle.seek(toOffset: fileSize - 128)
             if let tail = try? handle.read(upToCount: 128), tail.count == 128, tail.prefix(3) == Data("TAG".utf8) {
+                id3v1Size = 128
                 if tags.title.isEmpty { tags.title = latin(tail.subdata(in: 3..<33)) }
                 if tags.artist.isEmpty { tags.artist = latin(tail.subdata(in: 33..<63)) }
                 if tags.album.isEmpty { tags.album = latin(tail.subdata(in: 63..<93)) }
@@ -277,7 +281,159 @@ enum FileTags {
                 }
             }
         }
+
+        // ID3v2 text tags from the head.
+        try? handle.seek(toOffset: 0)
+        guard let head = try? handle.read(upToCount: 2_000_000), !head.isEmpty else { return tags }
+        applyID3(head, to: &tags)
+
+        // MPEG audio: the frame header carries the sample rate, and a Xing/
+        // Info header (or, failing that, the stream size over the bitrate)
+        // carries the duration. Without this an MP3 shows no duration or
+        // sample rate in Details and its duplicate key rounds duration to 0.
+        var audioStart = UInt64(0)
+        if head.count >= 10, head.prefix(3) == Data("ID3".utf8) {
+            audioStart = UInt64(10 + syncsafe(head, 6))
+            if (head[5] & 0x10) != 0 { audioStart += 10 } // ID3v2 footer present
+        }
+        guard audioStart < fileSize else { return tags }
+        try? handle.seek(toOffset: min(audioStart, fileSize))
+        if let audio = try? handle.read(upToCount: 65_536), !audio.isEmpty {
+            let streamBytes = Double(fileSize) - Double(audioStart) - Double(id3v1Size)
+            applyMPEGFrames(audio, streamBytes: streamBytes, to: &tags)
+        }
         return tags
+    }
+
+    /// One parsed MPEG audio frame header.
+    private struct MPEGHeader {
+        let sampleRate: Double
+        let bitrate: Int          // bits per second
+        let samplesPerFrame: Int
+        let isMPEG1: Bool
+        let channelMode: Int      // 3 = mono
+    }
+
+    /// Locates the first valid frame header in `audio` and fills in the sample
+    /// rate and duration. `streamBytes` is the MPEG stream size (ID3v2/v1
+    /// excluded) for the constant-bitrate estimate.
+    private static func applyMPEGFrames(_ audio: Data, streamBytes: Double, to tags: inout ParsedTags) {
+        var offset = 0
+        var header: MPEGHeader?
+        while offset + 4 <= audio.count {
+            if audio[offset] == 0xFF, (audio[offset + 1] & 0xE0) == 0xE0,
+               let parsed = parseMPEGHeader(audio, offset) {
+                header = parsed
+                break
+            }
+            offset += 1
+        }
+        guard let header, header.sampleRate > 0, header.bitrate > 0 else { return }
+        tags.sampleRate = header.sampleRate
+
+        // Xing/Info header: exact frame count for VBR (and CBR) streams. The
+        // tag sits after the side information; LAME places a CRC (when the
+        // frame carries one) after the tag while the standard places it
+        // before the side info, so both placements are probed. Flags bit 0
+        // marks the frames field, which is the first optional field at +8.
+        let sideInfo = header.isMPEG1
+            ? (header.channelMode == 3 ? 17 : 32)
+            : (header.channelMode == 3 ? 9 : 17)
+        for crcAdjust in [0, 2] {
+            let xingOffset = offset + 4 + crcAdjust + sideInfo
+            guard xingOffset + 12 <= audio.count else { continue }
+            let tag = ascii(audio, xingOffset, 4)
+            guard tag == "Xing" || tag == "Info" else { continue }
+            let flags = beInt(audio, xingOffset + 4, 4)
+            if (flags & 0x1) != 0 {
+                let frames = beInt(audio, xingOffset + 8, 4)
+                if frames > 0 {
+                    tags.duration = Double(frames) * Double(header.samplesPerFrame) / header.sampleRate
+                    return
+                }
+            }
+            break
+        }
+
+        // No Xing: assume constant bitrate and estimate from the stream size.
+        // Exact for CBR; an approximation for VBR without a Xing header.
+        guard streamBytes > 0 else { return }
+        tags.duration = streamBytes * 8 / Double(header.bitrate)
+    }
+
+    private static func parseMPEGHeader(_ data: Data, _ offset: Int) -> MPEGHeader? {
+        guard offset + 4 <= data.count else { return nil }
+        let b1 = Int(data[offset + 1])
+        let version = (b1 >> 3) & 0x03        // 0 = MPEG 2.5, 1 = reserved, 2 = MPEG 2, 3 = MPEG 1
+        let layerBits = (b1 >> 1) & 0x03      // 0 = reserved, 1 = Layer III, 2 = Layer II, 3 = Layer I
+        guard version != 1, layerBits != 0 else { return nil }
+        let b2 = Int(data[offset + 2])
+        let bitrateIndex = (b2 >> 4) & 0x0F
+        let sampleIndex = (b2 >> 2) & 0x03
+        let padding = (b2 >> 1) & 0x01
+        let b3 = Int(data[offset + 3])
+        let channelMode = (b3 >> 6) & 0x03
+        guard bitrateIndex > 0, bitrateIndex < 15, sampleIndex < 3 else { return nil }
+
+        let sampleRates: [Double]
+        switch version {
+        case 3: sampleRates = [44_100, 48_000, 32_000]
+        case 2: sampleRates = [22_050, 24_000, 16_000]
+        default: sampleRates = [11_025, 12_000, 8_000]  // MPEG 2.5
+        }
+        let sampleRate = sampleRates[sampleIndex]
+        let bitrate = mpegBitrate(version: version, layer: layerBits, index: bitrateIndex)
+        guard bitrate > 0 else { return nil }
+
+        let samplesPerFrame: Int
+        if layerBits == 3 {
+            samplesPerFrame = 384  // Layer I
+        } else {
+            samplesPerFrame = version == 3 ? 1_152 : 576  // Layer II / III
+        }
+
+        let rate = Double(bitrate)
+        let frameLength: Int
+        if layerBits == 3 {
+            frameLength = (Int(12 * rate / sampleRate) + padding) * 4
+        } else {
+            let multiplier = version == 3 ? 144 : 72
+            frameLength = Int(Double(multiplier) * rate / sampleRate) + padding
+        }
+        // A sane frame length rejects false syncs that happen to carry
+        // in-range bitrate/sample indices.
+        guard frameLength >= 4, frameLength < 8_192 else { return nil }
+
+        return MPEGHeader(
+            sampleRate: sampleRate,
+            bitrate: bitrate,
+            samplesPerFrame: samplesPerFrame,
+            isMPEG1: version == 3,
+            channelMode: channelMode
+        )
+    }
+
+    /// Bitrate table lookup in bits per second. Index 0 is "free" and 15 is
+    /// "bad"; both are rejected by the caller.
+    private static func mpegBitrate(version: Int, layer: Int, index: Int) -> Int {
+        let kbps: Int
+        switch (version, layer) {
+        case (3, 3):  // MPEG 1, Layer I
+            let t = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0]; kbps = t[index]
+        case (3, 2):  // MPEG 1, Layer II
+            let t = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0]; kbps = t[index]
+        case (3, 1):  // MPEG 1, Layer III
+            let t = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]; kbps = t[index]
+        case (2, 3), (0, 3):  // MPEG 2 / 2.5, Layer I
+            let t = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0]; kbps = t[index]
+        case (2, 2), (0, 2):  // MPEG 2 / 2.5, Layer II
+            let t = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]; kbps = t[index]
+        case (2, 1), (0, 1):  // MPEG 2 / 2.5, Layer III
+            let t = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]; kbps = t[index]
+        default:
+            return 0
+        }
+        return kbps * 1_000
     }
 
     private static func applyINFO(_ body: Data, to tags: inout ParsedTags) {
