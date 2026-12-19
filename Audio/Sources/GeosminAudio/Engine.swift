@@ -248,6 +248,12 @@ public final class PlaybackEngine {
         switch opened {
         case .pcm(_, let f), .dsd(_, let f): facts = f
         }
+        // DSD256 is the maximum supported rate in all cases: DoP tops out at
+        // 768 kHz, so DSD512 (22.5792 MHz, needing a 1.41 MHz carrier) has no
+        // carrier and is refused outright, on every route, not just USB DACs.
+        if let dsdRate = facts.dsdRate, dsdRate > 11_289_600 {
+            throw AudioFailure(message: "DSD512 is not supported - DSD256 is the maximum rate")
+        }
         let session = AVAudioSession.sharedInstance()
         let current = Self.device(from: session)
         // DSD256 becomes 352.8 kHz after conversion, which fits in a 384 kHz PCM

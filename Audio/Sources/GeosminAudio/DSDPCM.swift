@@ -11,9 +11,14 @@ final class DSDPCMReader: PCMReader {
     private static let filterBytes = 32
     private static let filterTaps = 256
 
-    private static let firTable: [Float] = {
+    /// Built per instance from the source rate: the 26 kHz cutoff must be
+    /// normalised against the actual DSD rate. A table built for 2.8224 MHz
+    /// and reused for DSD128/256/512 lets the cutoff drift to 52/104/208 kHz,
+    /// so the 32:1 decimation leaks HF noise into the output.
+    private let firTable: [Float]
+
+    private static func buildFIRTable(dsdSampleRate: Double) -> [Float] {
         let cutoffHz = 26_000.0
-        let dsdSampleRate = 2_822_400.0
         let normalizedCutoff = cutoffHz / dsdSampleRate
         let center = Double(filterTaps - 1) / 2.0
         let denom = Double(filterTaps - 1)
@@ -50,7 +55,7 @@ final class DSDPCMReader: PCMReader {
             }
         }
         return table
-    }()
+    }
 
     private let source: DSDByteSource
     private var carryLeft = [UInt8](repeating: dsdSilenceByte, count: filterBytes)
@@ -60,6 +65,7 @@ final class DSDPCMReader: PCMReader {
 
     init(source: DSDByteSource) {
         self.source = source
+        firTable = Self.buildFIRTable(dsdSampleRate: Double(source.dsdRate))
         sampleRate = Double(source.dsdRate) / 32.0
         duration = source.duration
     }
@@ -105,7 +111,7 @@ final class DSDPCMReader: PCMReader {
                 stageRight[Self.filterBytes + i] = dsdSilenceByte
             }
         }
-        Self.firTable.withUnsafeBufferPointer { lutBuf in
+        firTable.withUnsafeBufferPointer { lutBuf in
             stageLeft.withUnsafeBufferPointer { lBuf in
                 stageRight.withUnsafeBufferPointer { rBuf in
                     let lut = lutBuf.baseAddress!
