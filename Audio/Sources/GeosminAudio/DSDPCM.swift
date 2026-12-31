@@ -6,6 +6,7 @@ final class DSDPCMReader: PCMReader {
     let sampleRate: Double
     let duration: Double
     var position: Double { source.position }
+    var readErrorCount: Int64 { source.readErrorCount }
 
     private static let decimationBytes = 4
     private static let filterBytes = 32
@@ -63,6 +64,14 @@ final class DSDPCMReader: PCMReader {
     private var stageLeft: [UInt8] = []
     private var stageRight: [UInt8] = []
 
+    /// Bytes read from the source but not yet consumed by the decimator.
+    /// Source reads are not required to be aligned to a four-byte PCM frame.
+    private var pendingLeft: [UInt8] = []
+    private var pendingRight: [UInt8] = []
+    private var pendingCount = 0
+    private var sourceEOF = false
+    private var sourceFailed = false
+
     init(source: DSDByteSource) {
         self.source = source
         firTable = Self.buildFIRTable(dsdSampleRate: Double(source.dsdRate))
@@ -71,71 +80,147 @@ final class DSDPCMReader: PCMReader {
     }
 
     func seek(to seconds: Double) -> Bool {
-        let ok = source.seek(to: seconds)
-        if ok {
-            for i in 0..<Self.filterBytes {
-                carryLeft[i] = dsdSilenceByte
-                carryRight[i] = dsdSilenceByte
-            }
+        guard source.seek(to: seconds) else { return false }
+        for i in 0..<Self.filterBytes {
+            carryLeft[i] = dsdSilenceByte
+            carryRight[i] = dsdSilenceByte
         }
-        return ok
+        pendingLeft.removeAll(keepingCapacity: true)
+        pendingRight.removeAll(keepingCapacity: true)
+        pendingCount = 0
+        sourceEOF = false
+        sourceFailed = false
+        return true
     }
 
     func read(left outLeft: UnsafeMutablePointer<Float>, right outRight: UnsafeMutablePointer<Float>, frames maxFrames: Int) -> Int {
-        guard maxFrames > 0 else { return 0 }
-        let requestedBytes = maxFrames * Self.decimationBytes
-        let neededStage = Self.filterBytes + requestedBytes
-        if stageLeft.count < neededStage {
-            stageLeft = [UInt8](repeating: dsdSilenceByte, count: neededStage)
-            stageRight = [UInt8](repeating: dsdSilenceByte, count: neededStage)
+        guard maxFrames > 0, !sourceFailed else { return 0 }
+        var produced = 0
+
+        while produced < maxFrames && !sourceFailed {
+            let remaining = maxFrames - produced
+            let frames = min(pendingCount / Self.decimationBytes, remaining)
+            if frames > 0 {
+                produced += processPending(
+                    frames: frames,
+                    outLeft: outLeft.advanced(by: produced),
+                    outRight: outRight.advanced(by: produced)
+                )
+            }
+            if produced == maxFrames {
+                break
+            }
+            if sourceEOF {
+                // Pad only a genuine final partial frame. Short reads during
+                // playback stay pending and are completed by a later read.
+                if pendingCount > 0 {
+                    while pendingCount < Self.decimationBytes {
+                        pendingLeft.append(dsdSilenceByte)
+                        pendingRight.append(dsdSilenceByte)
+                        pendingCount += 1
+                    }
+                    produced += processPending(
+                        frames: 1,
+                        outLeft: outLeft.advanced(by: produced),
+                        outRight: outRight.advanced(by: produced)
+                    )
+                }
+                break
+            }
+
+            let requestedBytes = remaining * Self.decimationBytes
+            var readLeft = [UInt8](repeating: dsdSilenceByte, count: requestedBytes)
+            var readRight = [UInt8](repeating: dsdSilenceByte, count: requestedBytes)
+            let errorsBefore = source.readErrorCount
+            let got = readLeft.withUnsafeMutableBufferPointer { leftBuffer in
+                readRight.withUnsafeMutableBufferPointer { rightBuffer in
+                    source.readBytes(
+                        left: leftBuffer.baseAddress!,
+                        right: rightBuffer.baseAddress!,
+                        count: requestedBytes
+                    )
+                }
+            }
+            let byteCount = min(max(got, 0), requestedBytes)
+            if source.readErrorCount > errorsBefore {
+                // Do not pad or emit a partial frame after a decoder error.
+                // The engine observes readErrorCount and stops playback.
+                sourceFailed = true
+                break
+            }
+            if byteCount > 0 {
+                pendingLeft.append(contentsOf: readLeft.prefix(byteCount))
+                pendingRight.append(contentsOf: readRight.prefix(byteCount))
+                pendingCount += byteCount
+            } else {
+                sourceEOF = true
+            }
         }
+        return produced
+    }
+
+    /// Consumes complete frames from the pending input and preserves the FIR
+    /// history. Any bytes beyond `frames` remain pending for the next call.
+    private func processPending(
+        frames: Int,
+        outLeft: UnsafeMutablePointer<Float>,
+        outRight: UnsafeMutablePointer<Float>
+    ) -> Int {
+        let consumed = frames * Self.decimationBytes
+        guard frames > 0, pendingCount >= consumed else { return 0 }
+        let needed = Self.filterBytes + consumed
+        if stageLeft.count < needed {
+            stageLeft = [UInt8](repeating: dsdSilenceByte, count: needed)
+            stageRight = [UInt8](repeating: dsdSilenceByte, count: needed)
+        }
+
         for i in 0..<Self.filterBytes {
             stageLeft[i] = carryLeft[i]
             stageRight[i] = carryRight[i]
         }
-        let gotBytes = stageLeft.withUnsafeMutableBufferPointer { lBuf in
-            stageRight.withUnsafeMutableBufferPointer { rBuf in
-                source.readBytes(
-                    left: lBuf.baseAddress!.advanced(by: Self.filterBytes),
-                    right: rBuf.baseAddress!.advanced(by: Self.filterBytes),
-                    count: requestedBytes
-                )
-            }
+        for i in 0..<consumed {
+            stageLeft[Self.filterBytes + i] = pendingLeft[i]
+            stageRight[Self.filterBytes + i] = pendingRight[i]
         }
-        guard gotBytes > 0 else { return 0 }
-        let frames = (gotBytes + Self.decimationBytes - 1) / Self.decimationBytes
-        let paddedBytes = frames * Self.decimationBytes
-        if paddedBytes > gotBytes {
-            for i in gotBytes..<paddedBytes {
-                stageLeft[Self.filterBytes + i] = dsdSilenceByte
-                stageRight[Self.filterBytes + i] = dsdSilenceByte
-            }
-        }
+
         firTable.withUnsafeBufferPointer { lutBuf in
-            stageLeft.withUnsafeBufferPointer { lBuf in
-                stageRight.withUnsafeBufferPointer { rBuf in
+            stageLeft.withUnsafeBufferPointer { leftBuffer in
+                stageRight.withUnsafeBufferPointer { rightBuffer in
                     let lut = lutBuf.baseAddress!
-                    let srcL = lBuf.baseAddress!
-                    let srcR = rBuf.baseAddress!
+                    let srcLeft = leftBuffer.baseAddress!
+                    let srcRight = rightBuffer.baseAddress!
                     for frame in 0..<frames {
                         let base = frame * Self.decimationBytes
-                        var accL: Float = 0
-                        var accR: Float = 0
+                        var accLeft: Float = 0
+                        var accRight: Float = 0
                         for b in 0..<Self.filterBytes {
                             let row = lut.advanced(by: b * 256)
-                            accL += row[Int(srcL[base + b])]
-                            accR += row[Int(srcR[base + b])]
+                            accLeft += row[Int(srcLeft[base + b])]
+                            accRight += row[Int(srcRight[base + b])]
                         }
-                        outLeft[frame] = accL
-                        outRight[frame] = accR
+                        outLeft[frame] = accLeft
+                        outRight[frame] = accRight
                     }
                 }
             }
         }
+
+        // The last filterBytes bytes of the consumed region become the next
+        // carry. This is the same sliding window used by the macOS decoder.
+        let consumedEnd = Self.filterBytes + consumed
         for i in 0..<Self.filterBytes {
-            carryLeft[i] = stageLeft[paddedBytes + i]
-            carryRight[i] = stageRight[paddedBytes + i]
+            let src = consumedEnd - Self.filterBytes + i
+            carryLeft[i] = src >= 0 && src < stageLeft.count
+                ? stageLeft[src]
+                : dsdSilenceByte
+            carryRight[i] = src >= 0 && src < stageRight.count
+                ? stageRight[src]
+                : dsdSilenceByte
         }
+
+        pendingLeft.removeSubrange(0..<consumed)
+        pendingRight.removeSubrange(0..<consumed)
+        pendingCount -= consumed
         return frames
     }
 }

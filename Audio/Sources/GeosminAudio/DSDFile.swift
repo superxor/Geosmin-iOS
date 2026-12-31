@@ -4,6 +4,7 @@ final class DSDFile: DSDByteSource {
     let dsdRate: Int
     let duration: Double
     private(set) var position: Double = 0
+    private(set) var readErrorCount: Int64 = 0
 
     private let handle: FileHandle
     private let blockSize: Int
@@ -34,7 +35,7 @@ final class DSDFile: DSDByteSource {
             validBytes = parsed.validBytes
             reverseBits = true
         }
-        duration = Double(validBytes * 8) / Double(dsdRate)
+        duration = Double(validBytes) * 8.0 / Double(dsdRate)
     }
 
     func readBytes(left: UnsafeMutablePointer<UInt8>, right: UnsafeMutablePointer<UInt8>, count: Int) -> Int {
@@ -44,7 +45,7 @@ final class DSDFile: DSDByteSource {
         }
         var produced = 0
         while produced < count && byteCursor < validBytes {
-            loadBlock(byteCursor / blockSize)
+            guard loadBlock(byteCursor / blockSize) else { break }
             let start = byteCursor % blockSize
             let n = min(count - produced, blockSize - start, validBytes - byteCursor)
             for i in 0..<n {
@@ -61,7 +62,7 @@ final class DSDFile: DSDByteSource {
             produced += n
             byteCursor += n
         }
-        position = Double(byteCursor * 8) / Double(dsdRate)
+        position = Double(byteCursor) * 8.0 / Double(dsdRate)
         return produced
     }
 
@@ -72,7 +73,7 @@ final class DSDFile: DSDByteSource {
         byte = min(byte, validBytes)
         byteCursor = byte - (byte % 2)
         loadedBlock = -1
-        position = Double(byteCursor * 8) / Double(dsdRate)
+        position = Double(byteCursor) * 8.0 / Double(dsdRate)
         return true
     }
 
@@ -80,25 +81,53 @@ final class DSDFile: DSDByteSource {
         let available = max(0, validBytes - byteCursor)
         let n = min(count, available)
         guard n > 0 else { return 0 }
-        try? handle.seek(toOffset: dataStart + UInt64(byteCursor * 2))
+        do {
+            try handle.seek(toOffset: dataStart + UInt64(byteCursor * 2))
+        } catch {
+            readErrorCount += 1
+            return 0
+        }
         let data = handle.readData(ofLength: n * 2)
+        if data.count < n * 2 {
+            readErrorCount += 1
+        }
         let pairs = data.count / 2
         for i in 0..<pairs {
             left[i] = data[i * 2]
             right[i] = data[i * 2 + 1]
         }
         byteCursor += pairs
-        position = Double(byteCursor * 8) / Double(dsdRate)
+        position = Double(byteCursor) * 8.0 / Double(dsdRate)
         return pairs
     }
 
-    private func loadBlock(_ block: Int) {
-        guard block != loadedBlock else { return }
+    @discardableResult
+    private func loadBlock(_ block: Int) -> Bool {
+        guard block != loadedBlock else { return true }
+        let blockStart = block * blockSize
+        let expected = min(blockSize, validBytes - blockStart)
+        guard expected > 0 else { return true }
+        let offset = dataStart + UInt64(blockStart * 2)
+        do {
+            try handle.seek(toOffset: offset)
+        } catch {
+            readErrorCount += 1
+            loadedBlock = -1
+            return false
+        }
+        // DSF stores planar left/right blocks. Only the declared bytes in the
+        // final block are required; a short final block is not an error.
+        leftBlock = handle.readData(ofLength: expected)
+        rightBlock = handle.readData(ofLength: expected)
+        guard leftBlock.count == expected, rightBlock.count == expected else {
+            readErrorCount += 1
+            leftBlock = Data()
+            rightBlock = Data()
+            loadedBlock = -1
+            return false
+        }
         loadedBlock = block
-        let offset = dataStart + UInt64(block * blockSize * 2)
-        try? handle.seek(toOffset: offset)
-        leftBlock = handle.readData(ofLength: blockSize)
-        rightBlock = handle.readData(ofLength: blockSize)
+        return true
     }
 
     private struct Parsed {
