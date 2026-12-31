@@ -28,8 +28,14 @@ protocol DSDByteSource: AnyObject {
     var dsdRate: Int { get }
     var duration: Double { get }
     var position: Double { get }
+    /// Underlying read failures since this source was opened.
+    var readErrorCount: Int64 { get }
     func readBytes(left: UnsafeMutablePointer<UInt8>, right: UnsafeMutablePointer<UInt8>, count: Int) -> Int
     func seek(to seconds: Double) -> Bool
+}
+
+extension DSDByteSource {
+    var readErrorCount: Int64 { 0 }
 }
 
 func dsdName(_ rate: Int) -> String {

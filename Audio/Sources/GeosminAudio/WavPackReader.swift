@@ -12,6 +12,8 @@ final class WavPackFile {
     let duration: Double
     private let totalSamples: Int64
     private var currentSample: Int64 = 0
+    private(set) var readErrorCount: Int64 = 0
+    private var notedBitstreamErrors = 0
 
     init(url: URL) throws {
         var errorBuffer = [CChar](repeating: 0, count: 128)
@@ -54,6 +56,7 @@ final class WavPackFile {
         let temp = UnsafeMutablePointer<Int32>.allocate(capacity: frames * channels)
         defer { temp.deallocate() }
         let unpacked = Int(WavpackUnpackSamples(context, temp, UInt32(frames)))
+        noteBitstreamErrors()
         let divisor: Float
         if isFloat {
             divisor = 1
@@ -83,6 +86,7 @@ final class WavPackFile {
         let temp = UnsafeMutablePointer<Int32>.allocate(capacity: count * channels)
         defer { temp.deallocate() }
         let unpacked = Int(WavpackUnpackSamples(context, temp, UInt32(count)))
+        noteBitstreamErrors()
         for i in 0..<unpacked {
             let base = i * channels
             left[i] = UInt8(truncatingIfNeeded: temp[base])
@@ -90,6 +94,16 @@ final class WavPackFile {
         }
         currentSample += Int64(unpacked)
         return unpacked
+    }
+
+    /// WavpackUnpackSamples records bitstream errors on the context instead
+    /// of returning them. Count each new error once.
+    private func noteBitstreamErrors() {
+        let errors = Int(WavpackGetNumErrors(context))
+        if errors > notedBitstreamErrors {
+            readErrorCount += Int64(errors - notedBitstreamErrors)
+            notedBitstreamErrors = errors
+        }
     }
 
     func seek(to seconds: Double) -> Bool {
@@ -119,6 +133,7 @@ final class WavPackPCM: PCMReader {
     let sampleRate: Double
     let duration: Double
     var position: Double { file.position }
+    var readErrorCount: Int64 { file.readErrorCount }
     private let file: WavPackFile
 
     init(file: WavPackFile) {
@@ -138,6 +153,7 @@ final class WavPackDSD: DSDByteSource {
     let dsdRate: Int
     let duration: Double
     var position: Double { file.position }
+    var readErrorCount: Int64 { file.readErrorCount }
     private let file: WavPackFile
 
     init(file: WavPackFile) {

@@ -6,6 +6,7 @@ final class StandardPCM: PCMReader {
     let sourceBits: Int
     let duration: Double
     private(set) var position: Double = 0
+    private(set) var readErrorCount: Int64 = 0
     private var file: ExtAudioFileRef?
     private var framesRead: Int64 = 0
     private let totalFrames: Int64
@@ -74,6 +75,7 @@ final class StandardPCM: PCMReader {
         // decode error silently end the track, indistinguishable from a clean
         // finish; keep the graceful EOF return but make the error visible.
         guard err == noErr else {
+            readErrorCount += 1
             fputs("ExtAudioFileRead failed (\(err)) - treating as end of track\n", stderr)
             return 0
         }

@@ -59,6 +59,7 @@ final class SACDBytes: DSDByteSource {
     let dsdRate: Int
     let duration: Double
     var position: Double { csacd_get_position(reader) }
+    private(set) var readErrorCount: Int64 = 0
     private let reader: OpaquePointer
     private let fileURL: URL
 
@@ -83,6 +84,7 @@ final class SACDBytes: DSDByteSource {
         // Keep the graceful EOF behavior but make a genuine read error
         // visible instead of silently ending the track.
         if got < 0 {
+            readErrorCount += 1
             fputs("SACD ISO read error (\(got)) in \(fileURL.lastPathComponent) - treating as end of track\n", stderr)
             return 0
         }

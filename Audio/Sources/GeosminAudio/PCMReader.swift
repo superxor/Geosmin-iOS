@@ -4,8 +4,15 @@ protocol PCMReader: AnyObject {
     var sampleRate: Double { get }
     var duration: Double { get }
     var position: Double { get }
+    /// Decoder failures since this reader was opened. A zero return from
+    /// `read` is clean EOF only when this count is zero.
+    var readErrorCount: Int64 { get }
     func read(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) -> Int
     func seek(to seconds: Double) -> Bool
+}
+
+extension PCMReader {
+    var readErrorCount: Int64 { 0 }
 }
 
 struct TrackFacts: Sendable, Equatable {
