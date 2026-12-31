@@ -28,6 +28,18 @@ public struct CapabilityRow: Sendable, Equatable, Identifiable {
     public let opened: Bool
 }
 
+public struct PlaybackError: Sendable, Equatable {
+    public let message: String
+    /// Decode failures stop playback. Seek failures leave the current track
+    /// and buffered audio intact so the listener can try again.
+    public let stopsPlayback: Bool
+
+    public init(message: String, stopsPlayback: Bool) {
+        self.message = message
+        self.stopsPlayback = stopsPlayback
+    }
+}
+
 public struct PlaybackSnapshot: Sendable, Equatable {
     public var title: String
     public var formatLine: String
@@ -138,6 +150,8 @@ public final class PlaybackEngine {
     private var transitions: [TrackTransition] = []
     private var completedTransitions = 0
     private var pendingSeek: Double?
+    private var seekInProgress = false
+    private var playbackError: PlaybackError?
     private var pcmScratch = [UInt8](repeating: 0, count: 8192 * 8)
     private let dacCapacity = 16384
     private var dacInterleaved: UnsafeMutablePointer<Int32>?
@@ -151,6 +165,27 @@ public final class PlaybackEngine {
     private var actualRate = 48_000.0
 
     public init() {}
+
+    /// Returns and clears the next playback error for the UI polling loop.
+    public func consumePlaybackError() -> PlaybackError? {
+        lock.lock()
+        defer { lock.unlock() }
+        let error = playbackError
+        playbackError = nil
+        return error
+    }
+
+    private func reportDecodeError(_ message: String) {
+        lock.lock()
+        playbackError = PlaybackError(message: message, stopsPlayback: true)
+        running = false
+        paused = true
+        eof = true
+        ended = false
+        pendingSeek = nil
+        seekInProgress = false
+        lock.unlock()
+    }
 
     deinit {
         // Safety net: the RemoteIO render callback's refCon is an unretained
@@ -186,6 +221,7 @@ public final class PlaybackEngine {
         advanceTransitionsLocked()
         let elapsed = max(0, renderedFrames - currentTrackStartFrame)
         let position = actualRate > 0 ? Double(elapsed) / actualRate : 0
+        let seeking = seekInProgress || pendingSeek != nil
         return PlaybackSnapshot(
             title: title,
             formatLine: formatLine,
@@ -194,7 +230,7 @@ public final class PlaybackEngine {
             isPlaying: running && !paused && (unit != nil || audioEngine != nil),
             position: min(max(0, position), duration > 0 ? duration : position),
             duration: duration,
-            ended: ended
+            ended: ended && !seeking
         )
     }
 
@@ -453,9 +489,14 @@ public final class PlaybackEngine {
 
     public func seek(to seconds: Double) {
         lock.lock()
+        if playbackError?.stopsPlayback == true {
+            lock.unlock()
+            return
+        }
+        if playbackError?.stopsPlayback == false {
+            playbackError = nil
+        }
         pendingSeek = max(0, seconds)
-        eof = false
-        ended = false
         // A track that ended naturally left the decode thread dead but the
         // pull and the output unit alive; seeking must bring the decoder
         // back or the pendingSeek would sit unconsumed and the UI would
@@ -564,6 +605,9 @@ public final class PlaybackEngine {
         nextTrack = nil
         transitions = []
         completedTransitions = 0
+        pendingSeek = nil
+        seekInProgress = false
+        playbackError = nil
         currentTrackStartFrame = 0
         renderedFrames = 0
         decodedFrames = 0
@@ -981,16 +1025,26 @@ public final class PlaybackEngine {
         }
         while true {
             lock.lock()
-            let alive = running
+            if !running {
+                lock.unlock()
+                break
+            }
             let hold = paused
             let seek = pendingSeek
+            if seek != nil {
+                seekInProgress = true
+            }
             pendingSeek = nil
             var active = pull
             let rate = actualRate
             lock.unlock()
-            if !alive { break }
             if let seek {
                 active = performSeek(to: seek, currentPull: active, rate: rate)
+                lock.lock()
+                seekInProgress = false
+                let stillRunning = running
+                lock.unlock()
+                if !stillRunning { break }
             }
             let maxBuffered = min(max(Int(rate) * 8 * 4, 65_536), ring.capacity - 16_384)
             if hold || ring.available >= maxBuffered || ring.free < 16_384 {
@@ -1000,6 +1054,10 @@ public final class PlaybackEngine {
             switch active {
             case .some(let pcmPull):
                 let n = pcmPull.read(left: left, right: right, frames: 1024)
+                if pcmPull.readErrorCount > 0 {
+                    reportDecodeError("Couldn't decode the current audio file. It may be corrupt.")
+                    return
+                }
                 if n == 0 {
                     lock.lock()
                     let boundary = decodedFrames
@@ -1044,40 +1102,39 @@ public final class PlaybackEngine {
         let decoding = decodingTrack
         let firstQueued = transitions.first?.track.spec
         let alreadyChained = playing?.spec != decoding?.spec
-        if alreadyChained {
-            transitions.removeAll()
-            decodingTrack = playing
-            if nextTrack == nil {
-                nextTrack = firstQueued ?? decoding?.spec
-            }
-        }
         lock.unlock()
+        guard let playing else { return currentPull }
 
         let offset = max(0, displayedSeconds)
-        let cueStart = playing?.spec.cueStart ?? 0
+        let cueStart = playing.spec.cueStart ?? 0
         let fileSeconds = cueStart + offset
         // Nearest output frame, not truncated (matches the reader rounding).
         let seekOutFrame = Int64((offset * rate).rounded())
         var targetPull = currentPull
 
-        if alreadyChained, let playing,
-           let opened = try? openAudio(url: playing.spec.url, sacdTrack: playing.spec.sacdTrack) {
+        // Reopen the audible track when the decoder has already spliced into
+        // a successor. Do not commit any queue or position changes until the
+        // replacement reader has accepted the seek.
+        if alreadyChained || currentPull == nil {
+            guard let opened = try? openAudio(url: playing.spec.url, sacdTrack: playing.spec.sacdTrack) else {
+                return failSeek("Couldn't open \(playing.spec.title) to seek.", currentPull: currentPull)
+            }
             let reader = pcmReader(from: opened)
-            _ = reader.seek(to: fileSeconds)
+            guard reader.seek(to: fileSeconds) else {
+                return failSeek("Couldn't seek in \(playing.spec.title).", currentPull: currentPull)
+            }
             let limit: Int64? = playing.spec.cueEnd.map { Int64(max(0, $0 - fileSeconds) * reader.sampleRate) }
-            let rebuilt = makePull(
+            targetPull = makePull(
                 reader: reader,
                 outputRate: rate,
                 maxSourceFrames: limit,
                 startOutputFrame: seekOutFrame
             )
-            targetPull = rebuilt
-            lock.lock()
-            pull = targetPull
-            lock.unlock()
         } else if let targetPull {
-            let limit: Int64? = playing?.spec.cueEnd.map { Int64(max(0, $0 - fileSeconds) * targetPull.sourceRate) }
-            _ = targetPull.seek(to: fileSeconds, maxSourceFrames: limit, outputFrame: seekOutFrame)
+            let limit: Int64? = playing.spec.cueEnd.map { Int64(max(0, $0 - fileSeconds) * targetPull.sourceRate) }
+            guard targetPull.seek(to: fileSeconds, maxSourceFrames: limit, outputFrame: seekOutFrame) else {
+                return failSeek("Couldn't seek in \(playing.spec.title).", currentPull: currentPull)
+            }
         }
 
         // Producer-side discard: performSeek runs on the decode thread, the
@@ -1087,13 +1144,37 @@ public final class PlaybackEngine {
         // reset() blocked the render callback on a mutex mid-playback.)
         ring.discardBuffered()
         lock.lock()
+        if alreadyChained {
+            transitions.removeAll()
+            decodingTrack = playing
+            if nextTrack == nil {
+                nextTrack = firstQueued ?? decoding?.spec
+            }
+        }
+        pull = targetPull
         renderedFrames = seekOutFrame
         decodedFrames = seekOutFrame
         currentTrackStartFrame = 0
         eof = false
         ended = false
+        if playbackError?.stopsPlayback == false {
+            playbackError = nil
+        }
         lock.unlock()
         return targetPull
+    }
+
+    private func failSeek(_ message: String, currentPull: ResamplingPull?) -> ResamplingPull? {
+        lock.lock()
+        playbackError = PlaybackError(message: message, stopsPlayback: false)
+        if ended {
+            // A seek after natural EOF may have relaunched the decoder just to
+            // attempt the seek. If that attempt failed, restore the stopped
+            // state rather than leaving a running flag over an ended track.
+            running = false
+        }
+        lock.unlock()
+        return currentPull
     }
 
     private struct RouteSample {

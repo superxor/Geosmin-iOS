@@ -123,7 +123,9 @@ public func previewPCM(url: URL, sacdTrack: Int?, seconds: Double, start: Double
     }
     let reader = pcmReader(from: opened)
     if start > 0 {
-        _ = reader.seek(to: start)
+        guard reader.seek(to: start) else {
+            throw AudioFailure(message: "Couldn't seek in \(url.lastPathComponent)")
+        }
     }
     let chunk = 4096
     let left = UnsafeMutablePointer<Float>.allocate(capacity: chunk)
@@ -150,6 +152,9 @@ public func previewPCM(url: URL, sacdTrack: Int?, seconds: Double, start: Double
     if nonFinite > 0 {
         throw AudioFailure(message: "Non-finite samples in \(url.lastPathComponent)")
     }
+    guard reader.readErrorCount == 0 else {
+        throw AudioFailure(message: "Couldn't decode \(url.lastPathComponent); the file may be corrupt")
+    }
     return PCMPreview(
         kind: facts.kind,
         detail: facts.detail,
@@ -168,7 +173,9 @@ public func previewResampled(url: URL, sacdTrack: Int?, seconds: Double, start: 
     }
     let pull = ResamplingPull(reader: pcmReader(from: opened), outputRate: outputRate)
     if start > 0 {
-        _ = pull.seek(to: start)
+        guard pull.seek(to: start) else {
+            throw AudioFailure(message: "Couldn't seek in \(url.lastPathComponent)")
+        }
     }
     let chunk = 2048
     let left = UnsafeMutablePointer<Float>.allocate(capacity: chunk)
@@ -187,6 +194,9 @@ public func previewResampled(url: URL, sacdTrack: Int?, seconds: Double, start: 
             peak = max(peak, abs(left[i]), abs(right[i]))
         }
         frames += n
+    }
+    guard pull.readErrorCount == 0 else {
+        throw AudioFailure(message: "Couldn't decode \(url.lastPathComponent); the file may be corrupt")
     }
     return PCMPreview(
         kind: facts.kind,
@@ -213,6 +223,9 @@ public func previewDoP(url: URL, sacdTrack: Int?, frames wanted: Int) throws -> 
     defer { packed.deallocate() }
     var phase = 0
     let got = packDoP(source: source, into: packed, frames: wanted, phase: &phase)
+    guard source.readErrorCount == 0 else {
+        throw AudioFailure(message: "Couldn't decode \(url.lastPathComponent); the file may be corrupt")
+    }
     var ok = got == wanted && got > 0
     for i in 0..<got {
         let marker: UInt32 = (i & 1) == 0 ? 0x05 : 0xFA

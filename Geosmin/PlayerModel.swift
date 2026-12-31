@@ -662,6 +662,14 @@ final class PlayerModel: ObservableObject {
             ))
             return
         }
+        if let error = engine.consumePlaybackError() {
+            alertMessage = error.message
+            if error.stopsPlayback {
+                engine.stop()
+                show(.empty)
+            }
+            return
+        }
         let transitions = engine.consumeTransitions()
         if transitions > 0 {
             let items = orderedItems()

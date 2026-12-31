@@ -36,5 +36,10 @@ let package = Package(
             dependencies: ["GeosminAudio"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "GeosminAudioTests",
+            dependencies: ["GeosminAudio"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

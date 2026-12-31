@@ -18,6 +18,10 @@ final class ResamplingPull {
     private var maxSourceFrames: Int64?
     private var trackStartOutputFrame: Int64
     private var endedCurrent = false
+    private var converterErrorCount: Int64 = 0
+    /// Includes failures from the current source and the resampler. The
+    /// decode loop uses this to distinguish an error from a clean EOF.
+    var readErrorCount: Int64 { reader.readErrorCount + converterErrorCount }
     /// Invoked on the decode thread at the exact end of the current track.
     /// Returning a segment with the same source sample rate continues decoding without resetting the resampler.
     var onTrackEnd: ((_ boundaryOutputFrame: Int64, _ currentReader: PCMReader) -> Segment?)?
@@ -42,12 +46,17 @@ final class ResamplingPull {
     }
 
     func seek(to seconds: Double, maxSourceFrames: Int64? = nil, outputFrame: Int64 = 0) -> Bool {
+        // Do not reset the converter or playback position state until the
+        // source has accepted the seek. A failed seek must leave the current
+        // playback position intact.
+        guard reader.seek(to: seconds) else { return false }
         converter?.reset()
+        converterErrorCount = 0
         sourceFramesInTrack = 0
         self.maxSourceFrames = maxSourceFrames
         trackStartOutputFrame = outputFrame
         endedCurrent = false
-        return reader.seek(to: seconds)
+        return true
     }
 
     private func readSource(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) -> Int {
@@ -65,8 +74,17 @@ final class ResamplingPull {
             let got = reader.read(left: left.advanced(by: total), right: right.advanced(by: total), frames: want)
             sourceFramesInTrack += Int64(got)
             total += got
+            if reader.readErrorCount > 0 {
+                // Never splice a successor after a decoder failure: doing so
+                // would hide the corrupt track and play the queue as if it
+                // had completed normally.
+                endedCurrent = true
+                break
+            }
             let hitLimit = maxSourceFrames.map { sourceFramesInTrack >= $0 } ?? false
-            if got < want || hitLimit {
+            if got == 0 || hitLimit {
+                // A short positive read is not EOF. Keep filling the request;
+                // only a zero-frame read may advance to the next track.
                 if !advanceSameRate() { break }
             }
         }
@@ -116,7 +134,10 @@ final class ResamplingPull {
             status.pointee = got == 0 ? .endOfStream : .haveData
             return buffer
         }
-        converter.convert(to: outBuffer, error: &error, withInputFrom: input)
+        let status = converter.convert(to: outBuffer, error: &error, withInputFrom: input)
+        if status == .error || error != nil {
+            converterErrorCount += 1
+        }
         let n = min(frames, Int(outBuffer.frameLength))
         guard n > 0, let channels = outBuffer.floatChannelData else { return 0 }
         left.update(from: channels[0], count: n)
